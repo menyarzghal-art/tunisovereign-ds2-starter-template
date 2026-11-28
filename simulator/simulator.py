@@ -34,7 +34,7 @@ BATCHES = [
 ]
 
 FIELDS = ["node_code", "governorate", "metric_type", "value", "iso_timestamp",
-          "gtin", "lot_number", "signature_hmac", "is_anomaly"]
+          "gtin", "lot_number", "signature_hmac", "is_anomaly", "anomaly_type"]
 
 
 def sign(secret, node_code, governorate, metric_type, value, iso_ts, gtin="", lot_number=""):
@@ -56,6 +56,7 @@ def make_packet(secret, node, metric_type, value, iso, gtin="", lot_number=""):
         "signature_hmac": sign(secret, node["node_code"], node["governorate"],
                                metric_type, value, iso, gtin, lot_number),
         "is_anomaly": 0,
+        "anomaly_type": "",
     }
 
 
@@ -81,6 +82,61 @@ def generate(seed, hours, interval_min, start, secret, scan_every_min=120):
             if batch and i % scan_step == 0:  # scan consistent with the PCT manifest
                 packets.append(make_packet(secret, node, "SCAN", 1.0, iso,
                                            batch["gtin"], batch["lot_number"]))
+
+    packets.sort(key=lambda p: (p["iso_timestamp"], p["node_code"], p["metric_type"]))
+    return packets
+
+
+def inject_anomalies(packets, seed, interval_min, secret):
+    """Inject labeled anomalies (reproducible with the seed) and re-sign changed packets.
+
+    (a) THERMAL_EXCURSION: temperature above 8.5 C for 45 min on SFA-HOP-01
+    (b) DIVERSION: lot assigned to Sfax scanned at TAT-HOP-01 (Tataouine)
+    (c) THERMAL_DRIFT: slow temperature rise (6 h) on JEN-HOP-01, labeled once
+        the drift exceeds 1.0 C
+    """
+    rng = random.Random(seed + 1000)
+    by_node = {}
+    for p in packets:
+        if p["metric_type"] == "TEMP":
+            by_node.setdefault(p["node_code"], []).append(p)
+    for lst in by_node.values():
+        lst.sort(key=lambda p: p["iso_timestamp"])
+    node_by_code = {n["node_code"]: n for n in NODES}
+
+    def resign(p):
+        p["signature_hmac"] = sign(secret, p["node_code"], p["governorate"], p["metric_type"],
+                                   p["value"], p["iso_timestamp"], p["gtin"], p["lot_number"])
+
+    # (a) thermal excursion: > 8.5 C for 45 min
+    seq = by_node["SFA-HOP-01"]
+    n = int(45 // interval_min) + 1
+    start = rng.randint(len(seq) // 5, max(len(seq) // 5, len(seq) // 2))
+    for p in seq[start:start + n]:
+        p["value"] = round(8.8 + rng.uniform(0, 0.6), 2)
+        p["is_anomaly"], p["anomaly_type"] = 1, "THERMAL_EXCURSION"
+        resign(p)
+
+    # (c) slow drift: +0.05 C per 5 min during 6 h
+    seq = by_node["JEN-HOP-01"]
+    n = int(360 // interval_min)
+    start = rng.randint(0, max(0, len(seq) - n - 1))
+    step_inc = 0.05 * interval_min / 5.0
+    for k, p in enumerate(seq[start:start + n]):
+        drift = step_inc * k
+        p["value"] = round(p["value"] + drift, 2)
+        if drift >= 1.0:
+            p["is_anomaly"], p["anomaly_type"] = 1, "THERMAL_DRIFT"
+        resign(p)
+
+    # (b) diversion: Sfax lot scanned in Tataouine
+    seq = by_node["TAT-HOP-01"]
+    sfax_batch = next(b for b in BATCHES if b["governorate"] == "Sfax")
+    for idx in sorted(rng.sample(range(len(seq)), 3)):
+        scan = make_packet(secret, node_by_code["TAT-HOP-01"], "SCAN", 1.0,
+                           seq[idx]["iso_timestamp"], sfax_batch["gtin"], sfax_batch["lot_number"])
+        scan["is_anomaly"], scan["anomaly_type"] = 1, "DIVERSION"
+        packets.append(scan)
 
     packets.sort(key=lambda p: (p["iso_timestamp"], p["node_code"], p["metric_type"]))
     return packets
@@ -121,11 +177,20 @@ def main():
     parser.add_argument("--interval-min", type=int, default=5)
     parser.add_argument("--start", default="2026-12-01T00:00:00+00:00")
     parser.add_argument("--out", help="write packets to this CSV file")
+    parser.add_argument("--anomalies", action="store_true",
+                        help="inject labeled anomalies (excursion, diversion, drift)")
     args = parser.parse_args()
 
     secret = os.environ.get("GRPC_HMAC_SECRET", "dev-hmac-secret")
     start = datetime.fromisoformat(args.start)
     packets = generate(args.seed, args.hours, args.interval_min, start, secret)
+    if args.anomalies:
+        packets = inject_anomalies(packets, args.seed, args.interval_min, secret)
+        counts = {}
+        for p in packets:
+            if p["is_anomaly"]:
+                counts[p["anomaly_type"]] = counts.get(p["anomaly_type"], 0) + 1
+        print("injected anomaly points:", counts)
 
     temps = [p["value"] for p in packets if p["metric_type"] == "TEMP"]
     scans = [p for p in packets if p["metric_type"] == "SCAN"]
