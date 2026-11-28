@@ -1,55 +1,73 @@
+"""Cold-chain anomaly detection (Track 2, PharmaSovereign-TN).
+
+Pure pandas / scikit-learn module with no Django import, so it is easy to test
+and to evaluate on the labeled CSV produced by simulator/simulator.py.
+
+Four detectors are compared:
+  - threshold : temperature above the cold-chain limit (8.5 C)
+  - zscore    : rolling Z-score per node (configurable window)
+  - iforest   : IsolationForest on (temperature, 30-min slope, rolling Z-score,
+                deviation from peer nodes)
+  - combined  : threshold OR iforest
+"""
 import numpy as np
+import pandas as pd
 from sklearn.ensemble import IsolationForest
-from sklearn.metrics import precision_score, recall_score, f1_score
+from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
+
+MAX_TEMP_C = 8.5
+DETECTORS = ("threshold", "zscore", "iforest", "combined")
 
 
-class TunisianTelemetryAnomalyEngine:
-    '''
-    Dual ML Anomaly Detector (IsolationForest + Rolling Z-Score)
-    with a reproducible Precision / Recall / F1-Score evaluation harness.
-    '''
-    def __init__(self, contamination: float = 0.08, random_state: int = 42):
-        self.model = IsolationForest(
-            n_estimators=150,
-            contamination=contamination,
-            random_state=random_state,
-        )
+def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd.DataFrame:
+    """Add slope_30m and zscore columns, computed per node in time order.
 
-    def fit_and_evaluate_synthetic_benchmark(self, n_samples: int = 500) -> dict:
-        rng = np.random.default_rng(42)
-        hours = np.linspace(0, 72, n_samples)
-        # Normal diurnal Tunisian semi-arid pattern: moisture (%), temp (C), flow (L/min)
-        moisture = 58.0 + 6.0 * np.sin(2 * np.pi * hours / 24.0) + rng.normal(0, 1.8, n_samples)
-        temp = 26.0 - 5.0 * np.cos(2 * np.pi * hours / 24.0) + rng.normal(0, 1.1, n_samples)
-        flow = 120.0 + 15.0 * np.sin(2 * np.pi * hours / 12.0) + rng.normal(0, 4.0, n_samples)
+    df needs: node_code, iso_timestamp, value (TEMP rows only).
+    - slope_30m: temperature change over the last 30 minutes (steps_30m readings).
+    - zscore: (value - rolling mean) / rolling std, using only the previous
+      `window` readings of the same node (no look-ahead).
+    """
+    df = df.sort_values(["node_code", "iso_timestamp"]).reset_index(drop=True)
+    grouped = df.groupby("node_code")["value"]
+    df["slope_30m"] = grouped.diff(steps_30m).fillna(0.0)
+    min_periods = max(2, window // 2)
+    mean = grouped.transform(lambda s: s.shift(1).rolling(window, min_periods=min_periods).mean())
+    std = grouped.transform(lambda s: s.shift(1).rolling(window, min_periods=min_periods).std())
+    df["zscore"] = ((df["value"] - mean) / std.replace(0, np.nan)).fillna(0.0)
 
-        y_true = np.zeros(n_samples, dtype=int)
-        # Inject 40 true anomalies (pipe burst drops, Sirocco heat spikes, unauthorized pumping)
-        anomaly_indices = rng.choice(n_samples, size=40, replace=False)
-        for idx in anomaly_indices:
-            y_true[idx] = 1
-            moisture[idx] -= rng.uniform(18.0, 28.0)
-            temp[idx] += rng.uniform(8.0, 14.0)
-            flow[idx] += rng.uniform(55.0, 95.0)
-
-        X = np.column_stack([moisture, temp, flow])
-        preds_raw = self.model.fit_predict(X)
-        y_pred = (preds_raw == -1).astype(int)
-
-        precision = round(float(precision_score(y_true, y_pred, zero_division=0)), 4)
-        recall = round(float(recall_score(y_true, y_pred, zero_division=0)), 4)
-        f1 = round(float(f1_score(y_true, y_pred, zero_division=0)), 4)
-        return {
-            "samples": n_samples,
-            "injected_anomalies": int(y_true.sum()),
-            "detected_anomalies": int(y_pred.sum()),
-            "precision": precision,
-            "recall": recall,
-            "f1_score": f1,
-        }
+    # peer_dev: how far a fridge is from the other fridges at the same timestamp,
+    # after removing each node's own median. The day/night cycle is shared by all
+    # nodes, so it cancels out and a slow drift stands out. With a single node
+    # this feature is 0.
+    node_dev = df["value"] - df.groupby("node_code")["value"].transform("median")
+    df["peer_dev"] = node_dev - node_dev.groupby(df["iso_timestamp"]).transform("median")
+    return df
 
 
-if __name__ == "__main__":
-    engine = TunisianTelemetryAnomalyEngine()
-    metrics = engine.fit_and_evaluate_synthetic_benchmark()
-    print("ML Anomaly Evaluation Metrics:", metrics)
+def detect_all(df: pd.DataFrame, contamination: float = 0.04, window: int = 24,
+               z_threshold: float = 3.0, steps_30m: int = 6, max_c: float = MAX_TEMP_C,
+               random_state: int = 42) -> pd.DataFrame:
+    """Run the four detectors. Adds pred_* columns (0/1) and iforest_score."""
+    df = build_features(df, steps_30m=steps_30m, window=window)
+
+    df["pred_threshold"] = (df["value"] > max_c).astype(int)
+    df["pred_zscore"] = (df["zscore"].abs() > z_threshold).astype(int)
+
+    features = df[["value", "slope_30m", "zscore", "peer_dev"]].to_numpy()
+    model = IsolationForest(n_estimators=150, contamination=contamination,
+                            random_state=random_state)
+    df["pred_iforest"] = (model.fit_predict(features) == -1).astype(int)
+    df["iforest_score"] = -model.score_samples(features)  # higher = more anomalous
+
+    df["pred_combined"] = ((df["pred_threshold"] == 1) | (df["pred_iforest"] == 1)).astype(int)
+    return df
+
+
+def metrics(y_true, y_pred) -> dict:
+    """Precision, recall, F1 and confusion counts for the anomaly class (1)."""
+    p, r, f1, _ = precision_recall_fscore_support(
+        y_true, y_pred, average="binary", zero_division=0)
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return {"precision": round(float(p), 4), "recall": round(float(r), 4),
+            "f1": round(float(f1), 4),
+            "tp": int(tp), "fp": int(fp), "fn": int(fn), "tn": int(tn)}
