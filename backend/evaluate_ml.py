@@ -112,6 +112,9 @@ def main():
         rows.append([NAMES[name], m["precision"], m["recall"], m["f1"],
                      m["tp"], m["fp"], m["fn"], m["tn"]])
     lines.append(table(rows, ["detector", "precision", "recall", "F1", "TP", "FP", "FN", "TN"]))
+    lines += ["", "> **Honest note:** the robust Z-score (peer fridges) looks good partly because all "
+              "simulated fridges share the same daily cycle, which makes the comparison easier than "
+              "on a real network."]
 
     only_threshold = int(((res["pred_threshold"] == 1) & (res["pred_iforest"] == 0)).sum())
     lines += ["", "## Recall by anomaly type", ""]

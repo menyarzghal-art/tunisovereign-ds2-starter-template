@@ -2,7 +2,7 @@
 
 > **Synthetic data.** All numbers come from simulated telemetry (`simulator/simulator.py`, seed 42 unless stated) with anomalies injected by us. They cannot be extrapolated to real hospitals or real sensors.
 
-Dataset: `anomalies.csv`, 1440 TEMP readings, 62 labeled anomalies (4.3%).
+Dataset: `anom.csv`, 1440 TEMP readings, 62 labeled anomalies (4.3%).
 Parameters: limit=8.5 C, rolling Z-score window=24, |Z|>3.0, IsolationForest contamination=0.04.
 
 ## Overall metrics (anomaly class, one dataset)
@@ -14,6 +14,8 @@ Parameters: limit=8.5 C, rolling Z-score window=24, |Z|>3.0, IsolationForest con
 | Z-score vs peer fridges (median/MAD) | 0.5905 | 1.0 | 0.7425 | 62 | 43 | 0 | 1335 |
 | IsolationForest | 0.6724 | 0.629 | 0.65 | 39 | 19 | 23 | 1359 |
 | threshold OR IsolationForest | 0.6724 | 0.629 | 0.65 | 39 | 19 | 23 | 1359 |
+
+> **Honest note:** the robust Z-score (peer fridges) looks good partly because all simulated fridges share the same daily cycle, which makes the comparison easier than on a real network.
 
 ## Recall by anomaly type
 
