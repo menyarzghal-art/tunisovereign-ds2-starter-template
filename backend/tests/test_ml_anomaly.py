@@ -208,3 +208,17 @@ def test_event_has_real_score_and_its_source():
     ev = [e for e in events_for(df) if e["node_code"] == "N2"][0]
     assert ev["score"] < 0                       # sklearn score_samples: negative = more abnormal
     assert ev["score_source"] == "iforest"
+
+
+# ---------- peer Z-score ----------
+def test_zscore_peer_is_zero_for_a_single_node():
+    out = build_features(make_df(nodes=("ONLY",)))
+    assert (out["zscore_peer"] == 0.0).all()
+
+
+def test_zscore_peer_flags_a_node_that_drifts_away_from_its_peers():
+    out = detect_all(drift_df())
+    n1 = out[out["node_code"] == "N1"]
+    others = out[out["node_code"] != "N1"]
+    assert n1["pred_zscore_peer"].sum() > 10          # the drifting fridge stands out
+    assert others["pred_zscore_peer"].mean() < 0.02   # the healthy fridges do not

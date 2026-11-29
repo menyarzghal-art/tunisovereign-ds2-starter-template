@@ -78,7 +78,7 @@ def _create_diversion_events(nodes):
             continue
         AnomalyAndForecastEvent.objects.create(
             node=scan.node, batch=batch, anomaly_type="DIVERSION", severity="CRITICAL",
-            isolation_forest_score=0.0)   # no ML score for a GS1 verdict
+            isolation_forest_score=0.0)   # 0.0 = not an ML detection, rule-based GS1 verdict
         seen.add(key)
         created += 1
     return created

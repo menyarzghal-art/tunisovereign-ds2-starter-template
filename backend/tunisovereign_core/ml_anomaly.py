@@ -3,9 +3,13 @@
 Pure pandas / scikit-learn module with no Django import, so it is easy to test
 and to evaluate on the labeled CSV produced by simulator/simulator.py.
 
-Four detectors are compared:
-  - threshold : temperature above the cold-chain limit (8.5 C)
-  - zscore    : rolling Z-score per node (configurable window)
+Five detectors are compared:
+  - threshold   : temperature above the cold-chain limit (8.5 C)
+  - zscore      : rolling Z-score of the raw value per node (configurable window).
+                  Weak here: the daily cycle inflates the variance and the rolling
+                  window adapts to the anomaly, so a slow drift drags its own mean along.
+  - zscore_peer : robust Z-score (median / MAD) of the deviation from the other fridges
+                  at the same timestamp. The shared daily cycle cancels out.
   - iforest   : IsolationForest on (temperature, 30-min slope, rolling Z-score,
                 deviation from peer nodes)
   - combined  : threshold OR iforest
@@ -16,7 +20,7 @@ from sklearn.ensemble import IsolationForest
 from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
 
 MAX_TEMP_C = 8.5
-DETECTORS = ("threshold", "zscore", "iforest", "combined")
+DETECTORS = ("threshold", "zscore", "zscore_peer", "iforest", "combined")
 
 
 def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd.DataFrame:
@@ -41,6 +45,13 @@ def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd
     # this feature is 0.
     node_dev = df["value"] - df.groupby("node_code")["value"].transform("median")
     df["peer_dev"] = node_dev - node_dev.groupby(df["iso_timestamp"]).transform("median")
+
+    # zscore_peer: robust Z-score (median / MAD) of peer_dev over the whole batch.
+    # NOTE: it relies on the fridges sharing a daily cycle (true in the simulator,
+    # only approximately true in a real network), and it is fitted on the batch.
+    centre = df["peer_dev"].median()
+    sigma = 1.4826 * (df["peer_dev"] - centre).abs().median()
+    df["zscore_peer"] = (df["peer_dev"] - centre) / sigma if sigma > 0 else 0.0
     return df
 
 
@@ -52,6 +63,7 @@ def detect_all(df: pd.DataFrame, contamination: float = 0.04, window: int = 24,
 
     df["pred_threshold"] = (df["value"] > max_c).astype(int)
     df["pred_zscore"] = (df["zscore"].abs() > z_threshold).astype(int)
+    df["pred_zscore_peer"] = (df["zscore_peer"].abs() > z_threshold).astype(int)
 
     features = df[["value", "slope_30m", "zscore", "peer_dev"]].to_numpy()
     model = IsolationForest(n_estimators=150, contamination=contamination,
