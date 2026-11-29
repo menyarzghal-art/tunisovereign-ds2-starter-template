@@ -1,4 +1,4 @@
-"""Save each finished agent run in AgentLoopExecution, then its OnChainZKReceipt (member A's tables)."""
+"""Save each finished agent run in AgentLoopExecution, then its receipt via D's record_receipt."""
 import logging
 import os
 import sys
@@ -7,6 +7,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
+TRANSFER_FIELDS = ("batch_id", "lot_number", "from_facility", "to_facility", "quantity")
 
 
 def trace_as_dicts(trace: list[str]) -> list[dict[str, Any]]:
@@ -45,32 +46,26 @@ def build_record(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_receipt(state: dict[str, Any]) -> dict[str, Any] | None:
-    """Map the agent state to the fields of OnChainZKReceipt (pure function).
+def build_receipt_args(state: dict[str, Any]) -> dict[str, Any] | None:
+    """Arguments for record_receipt(execution, zk=, chain=, transfer=, governorate=) (pure function).
 
-    Returns None when nothing was anchored. The salt only goes into salt_hex,
-    never into public_inputs_json."""
+    Returns None when nothing was anchored or when the committed transfer is incomplete.
+    The salt only travels in zk['salt']: record_receipt stores it in salt_hex, never publicly."""
     if not (state.get("tx_hash") and state.get("commitment")):
         return None
-    public = state.get("zk_public", {})
-    transfer = state.get("zk_transfer", {})
+    transfer = state.get("zk_transfer") or {}
+    if any(field not in transfer for field in TRANSFER_FIELDS):
+        logger.warning("Anchored run without the committed transfer details: no receipt")
+        return None
     chain = state.get("chain", {})
     return {
-        "zk_commitment_hash": state["commitment"],
-        "salt_hex": state.get("zk_salt", ""),
-        "public_inputs_json": {
-            "units": public.get("units"),
-            "allocated_units": public.get("units"),
-            "max_units": public.get("max_units"),
-            "governorate": state.get("plan", {}).get("to_gov", ""),
-            "batch_id": transfer.get("batch_id"),
-            "thread_id": state.get("thread_id", ""),
-            "contract": chain.get("contract"),
-            "transfer": transfer,   # needed by verify_receipt; stays in the database
-        },
-        "tx_hash": state["tx_hash"],
-        "block_number": int(chain.get("block") or 0),
-        "network_name": str(chain.get("network") or "Foundry-Anvil-Local")[:32],
+        "zk": {"commitment": state["commitment"], "salt": state.get("zk_salt", ""),
+               "public_inputs": state.get("zk_public", {})},
+        "chain": {"tx_hash": state["tx_hash"], "block": int(chain.get("block") or 0),
+                  "network": str(chain.get("network") or "Foundry-Anvil-Local")[:32],
+                  "contract": chain.get("contract")},
+        "transfer": {field: transfer[field] for field in TRANSFER_FIELDS},
+        "governorate": state.get("plan", {}).get("to_gov", ""),
     }
 
 
@@ -86,32 +81,23 @@ def _setup_django() -> None:
         django.setup()
 
 
-def _verify_on_chain(receipt) -> None:
-    """Re-read the contract with D's verify_receipt. Never raises (blockchain may be down)."""
-    try:
-        from tunisovereign_core.chain_integration import verify_receipt
-        verify_receipt(receipt)
-    except Exception:
-        logger.warning("Receipt not verified on-chain", exc_info=True)
-
-
 def save_execution(state: dict[str, Any]) -> int | None:
-    """Write the AgentLoopExecution first, then the OnChainZKReceipt (both with .objects.create).
+    """Write the AgentLoopExecution first, then its receipt (both with .objects.create).
 
-    Never raises: the agent must not crash on a database error."""
+    Never raises: the agent must not crash on a database or blockchain error."""
     try:
         _setup_django()
-        from tunisovereign_core.models import AgentLoopExecution, OnChainZKReceipt
+        from tunisovereign_core.models import AgentLoopExecution
         execution = AgentLoopExecution.objects.create(**build_record(state))
     except Exception:  # frontier: database / Django setup
         logger.exception("Could not record the agent execution")
         return None
 
-    receipt_fields = build_receipt(state)
-    if receipt_fields:
+    receipt_args = build_receipt_args(state)
+    if receipt_args:
         try:
-            receipt = OnChainZKReceipt.objects.create(agent_execution=execution, **receipt_fields)
-            _verify_on_chain(receipt)
-        except Exception:  # the execution is already saved: keep it
-            logger.exception("Could not record the on-chain receipt")
+            from tunisovereign_core.chain_integration import record_receipt
+            record_receipt(execution, **receipt_args)
+        except Exception:  # the execution is saved; the receipt may exist without verification
+            logger.warning("Receipt not recorded or not verified on-chain", exc_info=True)
     return execution.pk
