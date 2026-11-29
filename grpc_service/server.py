@@ -43,12 +43,12 @@ from django.db import close_old_connections  # noqa: E402
 import tunisovereign_pb2 as pb2  # noqa: E402
 import tunisovereign_pb2_grpc as pb2_grpc  # noqa: E402
 from skills.gs1_verifier import GS1BarcodeAndLotVerifierSkill  # noqa: E402
+from tunisovereign_core.detection_service import run_detection  # noqa: E402
 from tunisovereign_core.models import PharmacyNode, TelemetryReading  # noqa: E402
 
 logger = logging.getLogger("grpc_service")
 
 HMAC_SECRET = os.environ.get("GRPC_HMAC_SECRET", "dev-hmac-secret")
-COLD_CHAIN_MAX_C = float(os.environ.get("COLD_CHAIN_MAX_C", "8.5"))
 BULK_SIZE = 500
 VALID_METRICS = ("TEMP", "SCAN")
 
@@ -106,8 +106,6 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
                     buffer.append(TelemetryReading(
                         node=node, timestamp=ts, metric_type="TEMP",
                         value=p.value, ingestion_protocol="gRPC"))
-                    if p.value > COLD_CHAIN_MAX_C:
-                        anomaly = True  # simple flag; real detection comes with the ML (J4)
                     if len(buffer) >= BULK_SIZE:
                         flush()
                 else:  # SCAN: do not trust p.value, run the skill instead
@@ -121,14 +119,18 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
                         value=1.0 if verdict.get("valid") else 0.0,
                         scan_payload={"gtin": p.gtin, "lot_number": p.lot_number, **verdict},
                         ingestion_protocol="gRPC")
-                    if verdict.get("diversion_suspected"):
-                        anomaly = True
                 accepted += 1
             except Exception as exc:  # reject this packet, keep the stream alive
                 rejected += 1
                 logger.warning("packet rejected: %s", exc)
 
         flush()
+        try:  # detection must never break the stream
+            summary = run_detection(set(nodes))
+            anomaly = summary["critical"] > 0   # only CRITICAL events count as a trigger
+            logger.info("detection: %s", summary)
+        except Exception:
+            logger.exception("anomaly detection failed")
         logger.info("stream done: accepted=%d rejected=%d anomaly=%s", accepted, rejected, anomaly)
         return pb2.IngestAck(accepted_count=accepted, anomaly_triggered=anomaly,
                              agent_thread_id="")  # agent wiring comes at J6

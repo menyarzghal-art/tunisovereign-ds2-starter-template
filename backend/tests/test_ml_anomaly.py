@@ -5,6 +5,7 @@ import pytest
 from tunisovereign_core.ml_anomaly import (
     DETECTORS,
     MAX_TEMP_C,
+    build_events,
     build_features,
     detect_all,
     metrics,
@@ -99,3 +100,111 @@ def test_metrics_false_alarms_lower_precision():
     m = metrics([0, 0, 0, 1], [1, 1, 0, 1])
     assert m["recall"] == 1.0
     assert m["precision"] == pytest.approx(1 / 3, abs=1e-3)
+
+
+# ---------- event mapping (rules agreed with A) ----------
+def events_for(df, contamination=0.04):
+    return build_events(detect_all(df, contamination=contamination))
+
+
+def drift_df(peak=4.6, base_shift=-1.0, seed=0, steps=72, start=40):
+    """N1 warms slowly over 6 h (rise of `peak` C) while the other fridges stay normal.
+    base_shift lowers N1's setpoint so the series has room to drift."""
+    df = make_df(n=200, seed=seed)
+    idx = df.index[df["node_code"] == "N1"]
+    df.loc[idx, "value"] += base_shift
+    for k in range(steps):
+        df.loc[idx[start + k], "value"] += peak * k / steps
+    return df
+
+
+def flagged_frame(values, flagged, slope=0.2):
+    """Hand-built detect_all() output for one node: we choose which readings are flagged."""
+    n = len(values)
+    return pd.DataFrame({
+        "node_code": "N1",
+        "iso_timestamp": [t.isoformat() for t in pd.date_range("2026-12-01", periods=n, freq="5min", tz="UTC")],
+        "value": values, "slope_30m": slope,
+        "zscore": 0.0, "pred_zscore": 0,
+        "iforest_score": [0.7 if f else 0.4 for f in flagged],   # higher = more anomalous
+        "pred_iforest": [1 if f else 0 for f in flagged],
+    })
+
+
+def test_slow_drift_gives_medium_thermal_excursion():
+    """Rule: drift = THERMAL_EXCURSION + MEDIUM. 15 warming, flagged readings, all below 8.5 C."""
+    values = [5.0] * 20 + [5.0 + 0.2 * k for k in range(15)] + [5.0] * 20     # peaks at 7.8 C
+    flagged = [False] * 20 + [True] * 15 + [False] * 20
+    events = build_events(flagged_frame(values, flagged))
+    assert len(events) == 1
+    assert events[0]["anomaly_type"] == "THERMAL_EXCURSION"
+    assert events[0]["severity"] == "MEDIUM"
+    assert events[0]["score"] == pytest.approx(-0.7)     # real IsolationForest score, negative
+
+
+def test_cooling_back_to_normal_is_not_a_drift():
+    values = [5.0] * 20 + [5.0] * 15 + [5.0] * 20
+    flagged = [False] * 20 + [True] * 15 + [False] * 20
+    assert build_events(flagged_frame(values, flagged, slope=-0.5)) == []
+
+
+def test_isolated_flagged_points_are_ignored():
+    values = [5.0] * 60
+    flagged = [i in (10, 30, 50) for i in range(60)]
+    assert build_events(flagged_frame(values, flagged)) == []
+
+
+def test_zscore_only_event_uses_the_z_value_as_score():
+    df = flagged_frame([5.0 + 0.2 * k for k in range(10)], [False] * 10)
+    df["pred_zscore"], df["zscore"] = 1, 3.5
+    events = build_events(df)
+    assert events[0]["severity"] == "MEDIUM"
+    assert events[0]["score_source"] == "zscore"
+    assert events[0]["score"] == pytest.approx(3.5)
+
+
+def test_excursion_above_limit_over_30_min_is_critical():
+    df = make_df(n=200)
+    mask = (df["node_code"] == "N2") & (df.index % 200 >= 80) & (df.index % 200 < 90)  # 10 readings = 45 min
+    df.loc[mask, "value"] = 9.5
+    events = [e for e in events_for(df) if e["node_code"] == "N2"]
+    assert [e["severity"] for e in events] == ["CRITICAL"]
+    assert events[0]["anomaly_type"] == "THERMAL_EXCURSION"
+    assert events[0]["max_temp"] == 9.5
+
+
+def test_short_excursion_is_not_critical():
+    df = make_df(n=200)
+    mask = (df["node_code"] == "N2") & (df.index % 200 >= 80) & (df.index % 200 < 85)  # 5 readings = 20 min
+    df.loc[mask, "value"] = 9.5
+    events = [e for e in events_for(df) if e["node_code"] == "N2"]
+    assert all(e["severity"] != "CRITICAL" for e in events)
+
+
+def test_exactly_30_min_is_not_critical():
+    df = make_df(n=200)
+    mask = (df["node_code"] == "N2") & (df.index % 200 >= 80) & (df.index % 200 < 87)  # 7 readings = 30 min span
+    df.loc[mask, "value"] = 9.5
+    events = [e for e in events_for(df) if e["node_code"] == "N2"]
+    assert all(e["severity"] != "CRITICAL" for e in events)  # "more than 30 min"
+
+
+def test_drift_that_crosses_the_limit_gives_medium_then_critical():
+    events = events_for(drift_df())
+    sev = [e["severity"] for e in sorted(events, key=lambda e: e["start"]) if e["node_code"] == "N1"]
+    assert "CRITICAL" in sev and "MEDIUM" in sev
+    assert sev.index("MEDIUM") < sev.index("CRITICAL")   # early warning comes first
+
+
+def test_normal_data_produces_no_critical_event():
+    events = events_for(make_df(), contamination=0.01)
+    assert all(e["severity"] != "CRITICAL" for e in events)
+
+
+def test_event_has_real_score_and_its_source():
+    df = make_df(n=200)
+    mask = (df["node_code"] == "N2") & (df.index % 200 >= 80) & (df.index % 200 < 90)
+    df.loc[mask, "value"] = 9.5
+    ev = [e for e in events_for(df) if e["node_code"] == "N2"][0]
+    assert ev["score"] < 0                       # sklearn score_samples: negative = more abnormal
+    assert ev["score_source"] == "iforest"
