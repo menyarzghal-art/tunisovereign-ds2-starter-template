@@ -13,6 +13,8 @@ message TelemetryPacket {
   double value = 4;
   string iso_timestamp = 5;
   string signature_hmac = 6;
+  string gtin = 7;
+  string lot_number = 8;
 }
 
 message IngestAck {
@@ -30,3 +32,4 @@ message AuditResponse {
   string status = 1;
   string tx_hash = 2;
 }
+
