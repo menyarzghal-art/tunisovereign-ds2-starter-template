@@ -1,80 +1,58 @@
-try:
-    from mcp.server.fastmcp import FastMCP
-except ImportError:
-    class FastMCP:
-        '''Lightweight fallback decorator shim when running outside the Docker/MCP venv.'''
-        def __init__(self, name: str):
-            self.name = name
-        def resource(self, uri: str):
-            def decorator(fn):
-                return fn
-            return decorator
-        def tool(self):
-            def decorator(fn):
-                return fn
-            return decorator
-        def prompt(self):
-            def decorator(fn):
-                return fn
-            return decorator
-        def run(self):
-            print(f"[{self.name}] FastMCP Server initialized (install 'mcp' package for stdio/SSE transport).")
+"""PCT Inventory MCP server (PharmaSovereign-TN). Mock data for now."""
+from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("TuniSovereign-MCP-Server")
+mcp = FastMCP("PCTInventoryMCP")
 
-GOVERNORATE_POLICIES = {
-    "Kasserine": {"max_daily_quota": 4200.0, "critical_threshold": 35.0, "priority_tier": "Priority-A (Interior Aquifer)"},
-    "Sidi_Bouzid": {"max_daily_quota": 4500.0, "critical_threshold": 33.0, "priority_tier": "Priority-A (Agricultural Basin)"},
-    "Gafsa": {"max_daily_quota": 3800.0, "critical_threshold": 36.0, "priority_tier": "Priority-A (Mining & Oasis Basin)"},
-    "Kairouan": {"max_daily_quota": 4400.0, "critical_threshold": 34.0, "priority_tier": "Priority-A (Central Plain)"},
-    "Tozeur": {"max_daily_quota": 4000.0, "critical_threshold": 35.0, "priority_tier": "Priority-A (Southern Oasis / Solar)"},
-    "Tunis": {"max_daily_quota": 5000.0, "critical_threshold": 30.0, "priority_tier": "Standard-Urban"},
+# --- Mock data: to be replaced by A's API later ---
+STOCK = {
+    "06191234567890": {"Tunis": 9000, "Sfax": 1200, "Jendouba": 150, "Tataouine": 80},
+    "06199876543210": {"Tunis": 500, "Sfax": 400, "Jendouba": 300, "Tataouine": 250},
 }
+DAILY_USE = {"Tunis": 100, "Sfax": 60, "Jendouba": 30, "Tataouine": 20}
+POLICY = {"min_runway_days": 5, "cold_chain_max_c": 8.0}
 
 
-@mcp.resource("tunisovereign://governorate/{governorate}/quota-policy")
-def get_governorate_quota_policy(governorate: str) -> dict:
-    '''Exposes official Tunisian governorate resource quota rules and thresholds.'''
-    return GOVERNORATE_POLICIES.get(
-        governorate,
-        {"max_daily_quota": 4000.0, "critical_threshold": 35.0, "priority_tier": "Standard"},
-    )
+@mcp.resource("pct://medicines/critical-shortages")
+def critical_shortages() -> list[dict]:
+    """Medicines whose stock is below the minimum runway in some governorate."""
+    result = []
+    for gtin, by_gov in STOCK.items():
+        for gov, units in by_gov.items():
+            runway = units / DAILY_USE[gov]
+            if runway < POLICY["min_runway_days"]:
+                result.append({"gtin": gtin, "governorate": gov, "units": units,
+                               "runway_days": round(runway, 1)})
+    return result
+
+
+@mcp.resource("pct://governorate/{gov}/stock-policy")
+def stock_policy(gov: str) -> dict:
+    """Stock and cold-chain policy for one governorate."""
+    return {"governorate": gov, **POLICY, "daily_use": DAILY_USE.get(gov)}
 
 
 @mcp.tool()
-def calculate_sovereign_quota_allocation(
-    governorate: str,
-    current_metric_value: float,
-    ambient_temp_c: float = 31.0,
-    requested_units: float = 1200.0,
-) -> dict:
-    '''Deterministic MCP tool calculating optimal compliant resource allocation.'''
-    policy = get_governorate_quota_policy(governorate)
-    max_quota = policy["max_daily_quota"]
-    critical_threshold = policy["critical_threshold"]
-
-    stress_factor = 1.0 + max(0.0, (critical_threshold - current_metric_value) / 100.0) + max(0.0, (ambient_temp_c - 28.0) / 100.0)
-    recommended_units = round(min(max_quota, requested_units * stress_factor), 2)
-    within_quota = recommended_units <= max_quota
-
-    return {
-        "governorate": governorate,
-        "priority_tier": policy["priority_tier"],
-        "recommended_units": recommended_units,
-        "max_daily_quota": max_quota,
-        "within_quota": within_quota,
-        "utilization_ratio": round(recommended_units / max(1.0, max_quota), 4),
-    }
+def query_national_stock(gtin: str) -> dict:
+    """Stock per governorate for a given GTIN."""
+    by_gov = STOCK.get(gtin)
+    if by_gov is None:
+        return {"gtin": gtin, "found": False, "stock": {}}
+    return {"gtin": gtin, "found": True, "stock": by_gov, "total": sum(by_gov.values())}
 
 
-@mcp.prompt()
-def sovereign_auditor_system_prompt(track_name: str, governorate: str) -> str:
-    '''Standardized system prompt template for the TuniSovereign LangGraph agent.'''
-    return (
-        f"You are the autonomous TuniSovereign-AI auditor for {track_name} in {governorate}, Tunisia. "
-        "Always verify telemetry anomalies via ML, check governorate quotas via MCP tools, and anchor "
-        "privacy-preserving ZK commitments before authorizing physical actuation or fund release."
-    )
+@mcp.tool()
+def plan_emergency_rebalancing(gtin: str, from_gov: str, qty: int) -> dict:
+    """Deterministic transfer plan: quantity <= available surplus of from_gov."""
+    by_gov = STOCK.get(gtin)
+    if by_gov is None or from_gov not in by_gov:
+        return {"ok": False, "reason": "unknown gtin or governorate"}
+    reserve = DAILY_USE[from_gov] * POLICY["min_runway_days"]
+    surplus = max(0, by_gov[from_gov] - reserve)
+    approved = min(qty, surplus)
+    to_gov = min((g for g in by_gov if g != from_gov),
+                 key=lambda g: by_gov[g] / DAILY_USE[g])
+    return {"ok": approved > 0, "gtin": gtin, "from_gov": from_gov, "to_gov": to_gov,
+            "requested": qty, "approved": approved, "surplus": surplus}
 
 
 if __name__ == "__main__":

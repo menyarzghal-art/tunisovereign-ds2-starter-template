@@ -1,0 +1,61 @@
+{
+  "name": "PharmaSovereign - Meteo quotidienne (entrant)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [ { "field": "days", "triggerAtHour": 6 } ] }
+      },
+      "name": "Chaque jour a 6h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "name": "Test manuel",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.open-meteo.com/v1/forecast?latitude=36.81,34.74,36.50,32.93&longitude=10.18,10.76,8.78,10.45&daily=temperature_2m_max&timezone=Africa%2FTunis&forecast_days=1",
+        "options": {}
+      },
+      "name": "Open-Meteo (4 gouvernorats)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "const govs = ['Tunis', 'Sfax', 'Jendouba', 'Tataouine'];\nreturn $input.all().map((item, i) => {\n  const t = item.json.daily.temperature_2m_max[0];\n  return { json: {\n    governorate: govs[i],\n    date: item.json.daily.time[0],\n    temp_max_c: t,\n    excursion_risk: t >= 35 ? 'HIGH' : (t >= 28 ? 'MEDIUM' : 'LOW'),\n    source: 'open-meteo'\n  } };\n});"
+      },
+      "name": "Calcul du risque chaine du froid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [520, 100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://backend:8000/api/v1/external-weather/",
+        "sendHeaders": true, "headerParameters": { "parameters": [ { "name": "X-Webhook-Secret", "value": "change-me" } ] }, "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "name": "Envoi a Django",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [780, 100]
+    }
+  ],
+  "connections": {
+    "Chaque jour a 6h": { "main": [ [ { "node": "Open-Meteo (4 gouvernorats)", "type": "main", "index": 0 } ] ] },
+    "Test manuel": { "main": [ [ { "node": "Open-Meteo (4 gouvernorats)", "type": "main", "index": 0 } ] ] },
+    "Open-Meteo (4 gouvernorats)": { "main": [ [ { "node": "Calcul du risque chaine du froid", "type": "main", "index": 0 } ] ] },
+    "Calcul du risque chaine du froid": { "main": [ [ { "node": "Envoi a Django", "type": "main", "index": 0 } ] ] }
+  },
+  "settings": { "timezone": "Africa/Tunis" }
+}

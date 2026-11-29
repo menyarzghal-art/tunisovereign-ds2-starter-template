@@ -10,6 +10,8 @@ from rest_framework import serializers, viewsets, permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.utils import timezone
+from skills.gs1_verifier import GS1BarcodeAndLotVerifierSkill
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
 
@@ -159,7 +161,7 @@ class AnomalyAndForecastEventSerializer(serializers.ModelSerializer):
 class OnChainZKReceiptSerializer(serializers.ModelSerializer):
     class Meta:
         model = OnChainZKReceipt
-        fields = "__all__"
+        exclude = ["salt_hex"]  # le sel reste en base, jamais expose
 
 
 class AgentLoopExecutionSerializer(serializers.ModelSerializer):
@@ -233,3 +235,51 @@ def darja_intent_webhook(request):
             status=status.HTTP_202_ACCEPTED,
         )
     return Response(run_sovereign_agent_loop(payload), status=status.HTTP_200_OK)
+
+# ===================== 6. Scan GS1 =====================
+@api_view(["POST"])
+@permission_classes([IsPharmacist])
+def scan_barcode(request):
+    """
+    POST /api/v1/scan/
+    Corps : {"gtin": "...", "lot_number": "...", "node_code": "TUN-HOP-01"}
+    Utilise la Skill GS1, enregistre un TelemetryReading de type SCAN, renvoie le verdict.
+    """
+    gtin = request.data.get("gtin")
+    lot_number = request.data.get("lot_number")
+    node_code = request.data.get("node_code")
+
+    if not (gtin and lot_number and node_code):
+        return Response(
+            {"detail": "Champs obligatoires : gtin, lot_number, node_code."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        node = PharmacyNode.objects.select_related("facility").get(node_code=node_code)
+    except PharmacyNode.DoesNotExist:
+        return Response({"detail": "Noeud inconnu."}, status=status.HTTP_404_NOT_FOUND)
+
+    # Un pharmacien ne peut scanner que depuis un noeud de son gouvernorat
+    user = request.user
+    if user.role == "PHARMACIST" and node.facility.governorate != user.governorate:
+        return Response(
+            {"detail": "Ce noeud n'appartient pas à votre gouvernorat."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    verdict = GS1BarcodeAndLotVerifierSkill().run({
+        "gtin": gtin,
+        "lot_number": lot_number,
+        "scanned_governorate": node.facility.governorate,
+    })
+
+    TelemetryReading.objects.create(
+        node=node,
+        timestamp=timezone.now(),
+        metric_type=TelemetryReading.MetricType.SCAN,
+        value=1.0 if verdict["valid"] else 0.0,
+        scan_payload={"gtin": gtin, "lot_number": lot_number, **verdict},
+        ingestion_protocol="REST",
+    )
+    return Response(verdict, status=status.HTTP_200_OK)

@@ -12,6 +12,7 @@ x-python-app: &python-app
     WEB3_RPC_URL: http://anvil:8545
     GRPC_SERVER_ADDR: grpc:50051
     DJANGO_API_URL: http://backend:8000
+    API_URL: http://backend:8000
     N8N_WEBHOOK_URL: http://n8n:5678/webhook/pharma-alert
   volumes:
     - .:/app
@@ -64,6 +65,10 @@ services:
       N8N_SECURE_COOKIE: "false"
       DJANGO_API_URL: http://backend:8000
       WEBHOOK_SHARED_SECRET: ${WEBHOOK_SHARED_SECRET:-change-me}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
     ports:
       - "5678:5678"
     volumes:
@@ -74,7 +79,7 @@ services:
     <<: *python-app
     profiles: ["app"]
     command: >
-      sh -c "python backend/manage.py migrate --noinput &&
+      sh -c "cd backend && python manage.py migrate --noinput && python manage.py seed_data &&
              daphne -b 0.0.0.0 -p 8000 config.asgi:application"
     working_dir: /app
     ports:

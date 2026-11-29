@@ -1,0 +1,58 @@
+{
+  "name": "PharmaSovereign - Message Darja vers l'agent (entrant)",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "darja-message", "responseMode": "lastNode", "options": {} },
+      "name": "Message recu (Telegram/WhatsApp)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "9d3c2b1a-4e5f-4a6b-8c7d-1e2f3a4b5c6d"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DJANGO_API_URL }}/api/auth/login/",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ username: 'pharmacist_tunis', password: 'Demo1234!' }) }}",
+        "options": {}
+      },
+      "name": "Connexion JWT (pharmacien)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DJANGO_API_URL }}/api/v1/darja-intent/",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "Authorization", "value": "=Bearer {{ $json.access }}" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ darja_input: $('Message recu (Telegram/WhatsApp)').item.json.body.text, thread_id: 'tg-' + $('Message recu (Telegram/WhatsApp)').item.json.body.chat_id, source: 'telegram' }) }}",
+        "options": { "response": { "response": { "neverError": true } } }
+      },
+      "name": "Envoi a l'agent (darja-intent)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json || {};\nconst chat = $('Message recu (Telegram/WhatsApp)').first().json.body.chat_id;\nlet reply;\nif (r.final_explanation) reply = 'Agent : ' + String(r.final_explanation).slice(0, 500);\nelse if (r.status === 'agent_not_ready') reply = \"Message recu. L'agent n'est pas encore branche.\";\nelse reply = \"Message recu, mais l'agent a rencontre une erreur. Un auditeur va verifier.\";\nreturn [{ json: { chat_id: chat, reply, thread_id: r.thread_id || ('tg-' + chat) } }];"
+      },
+      "name": "Reponse au pharmacien",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 0]
+    }
+  ],
+  "connections": {
+    "Message recu (Telegram/WhatsApp)": { "main": [ [ { "node": "Connexion JWT (pharmacien)", "type": "main", "index": 0 } ] ] },
+    "Connexion JWT (pharmacien)": { "main": [ [ { "node": "Envoi a l'agent (darja-intent)", "type": "main", "index": 0 } ] ] },
+    "Envoi a l'agent (darja-intent)": { "main": [ [ { "node": "Reponse au pharmacien", "type": "main", "index": 0 } ] ] }
+  },
+  "settings": { "timezone": "Africa/Tunis" }
+}
