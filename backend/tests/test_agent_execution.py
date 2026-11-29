@@ -3,7 +3,7 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
 from agent import graph as graph_module
-from agent import recorder as recorder_module
+from tunisovereign_core import chain_integration
 from tunisovereign_core.models import AgentLoopExecution, OnChainZKReceipt
 
 
@@ -17,11 +17,23 @@ def simulate(monkeypatch):
     monkeypatch.setattr(graph_module, "verify_scan", lambda anomaly: {})
     monkeypatch.setattr(graph_module, "make_commitment", lambda state: {
         "ok": True, "commitment": "0x" + "ab" * 32, "salt": "cd" * 32,
-        "public_inputs": {"units": state["plan"]["approved"], "max_units": 9000}})
+        "public_inputs": {"units": state["plan"]["approved"], "max_units": 9000},
+        "transfer": {"batch_id": state["plan"]["gtin"], "lot_number": "UNKNOWN",
+                     "from_facility": state["plan"]["from_gov"],
+                     "to_facility": state["plan"]["to_gov"],
+                     "quantity": state["plan"]["approved"]}})
     monkeypatch.setattr(graph_module, "anchor_on_chain", lambda *args: {
         "ok": True, "tx_hash": "0x" + "12" * 32, "block": 7,
         "network": "anvil-31337", "contract": "0xabc"})
-    monkeypatch.setattr(recorder_module, "_verify_on_chain", lambda receipt: None)
+
+
+@pytest.fixture(autouse=True)
+def verified(monkeypatch):
+    """Replace D's on-chain verification (no blockchain in tests); records the calls."""
+    calls = []
+    monkeypatch.setattr(chain_integration, "verify_receipt",
+                        lambda receipt: calls.append(receipt.pk) or {})
+    return calls
 
 
 def test_run_agent_creates_an_agent_loop_execution(db):
@@ -60,7 +72,7 @@ def test_refused_critical_run_is_saved_as_escalated(db):
     assert AgentLoopExecution.objects.get(thread_id="t-db-3").confidence_score == 0.0
 
 
-def test_anchored_run_creates_a_receipt_linked_to_the_execution(db):
+def test_anchored_run_creates_a_receipt_with_record_receipt(db, verified):
     graph_module.run_agent("ANOMALY", {"thread_id": "t-db-4", "qty": 3000})
 
     execution = AgentLoopExecution.objects.get(thread_id="t-db-4")
@@ -71,9 +83,12 @@ def test_anchored_run_creates_a_receipt_linked_to_the_execution(db):
     assert receipt.network_name == "anvil-31337"
     pub = receipt.public_inputs_json
     assert pub["governorate"] == "Tataouine"
-    assert pub["allocated_units"] == 3000 and pub["max_units"] == 9000
+    assert pub["units"] == 3000 and pub["max_units"] == 9000
+    assert pub["thread_id"] == "t-db-4"
+    assert pub["transfer"]["batch_id"] == "06191234567890"
     assert receipt.salt_hex == "cd" * 32                # off-chain, in its own field
     assert "cd" * 32 not in str(pub)                    # never in the public inputs
+    assert verified == [receipt.pk]                     # D's verification ran once
 
 
 def test_escalated_run_creates_no_receipt(db):
