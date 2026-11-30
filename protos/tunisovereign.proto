@@ -21,6 +21,7 @@ message IngestAck {
   int32 accepted_count = 1;
   bool anomaly_triggered = 2;
   string agent_thread_id = 3;
+  bool detection_failed = 4;  // true if the detection crashed: anomaly_triggered is then not reliable
 }
 
 message AuditRequest {
