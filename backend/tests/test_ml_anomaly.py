@@ -9,6 +9,7 @@ from tunisovereign_core.ml_anomaly import (
     build_features,
     detect_all,
     metrics,
+    parse_timestamps,
 )
 
 NODES = ("N1", "N2", "N3", "N4")
@@ -222,3 +223,35 @@ def test_zscore_peer_flags_a_node_that_drifts_away_from_its_peers():
     others = out[out["node_code"] != "N1"]
     assert n1["pred_zscore_peer"].sum() > 10          # the drifting fridge stands out
     assert others["pred_zscore_peer"].mean() < 0.02   # the healthy fridges do not
+
+
+# ---------- mixed timestamp formats (bug found by A on a clean machine) ----------
+def test_parse_timestamps_accepts_mixed_formats():
+    out = parse_timestamps(pd.Series(["2026-12-01T00:00:00+00:00", "2026-12-01T00:05:00.250000+00:00"]))
+    assert out.iloc[1] - out.iloc[0] == pd.Timedelta(minutes=5, milliseconds=250)
+    out = parse_timestamps(pd.Series(["2026-12-01T00:05:00.250000+00:00", "2026-12-01T00:00:00+00:00"]))
+    assert out.iloc[0] > out.iloc[1]                  # other order: first row has microseconds
+
+
+def test_build_events_works_with_mixed_timestamp_formats():
+    df = make_df(n=200)
+    mask = (df["node_code"] == "N2") & (df.index % 200 >= 80) & (df.index % 200 < 90)
+    df.loc[mask, "value"] = 9.5
+    ts = pd.to_datetime(df["iso_timestamp"], utc=True)
+    # first reading of every node has no microseconds, the others do (same instants, other format)
+    df["iso_timestamp"] = [t.isoformat(timespec="microseconds") if i % 200 else t.isoformat()
+                           for i, t in enumerate(ts)]
+    assert df["iso_timestamp"].str.contains(r"\.").any() and not df["iso_timestamp"].str.contains(r"\.").all()
+    events = [e for e in build_events(detect_all(df)) if e["node_code"] == "N2"]
+    assert [e["severity"] for e in events] == ["CRITICAL"]
+
+
+def test_features_group_peers_by_real_time_not_by_string():
+    """The same instant written in two formats must still be one timestamp for the peer comparison."""
+    df = make_df(n=60)
+    df.loc[df["node_code"].isin(["N1", "N2"]), "iso_timestamp"] = \
+        pd.to_datetime(df.loc[df["node_code"].isin(["N1", "N2"]), "iso_timestamp"], utc=True) \
+          .map(lambda t: t.isoformat(timespec="microseconds"))
+    a = build_features(df)["peer_dev"].sort_index().to_numpy()
+    b = build_features(make_df(n=60))["peer_dev"].sort_index().to_numpy()
+    assert abs(a - b).max() < 1e-9

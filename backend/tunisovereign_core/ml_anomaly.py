@@ -23,6 +23,13 @@ MAX_TEMP_C = 8.5
 DETECTORS = ("threshold", "zscore", "zscore_peer", "iforest", "combined")
 
 
+def parse_timestamps(values) -> pd.Series:
+    """ISO 8601 strings -> UTC datetimes. Accepts a mix of formats (with and without
+    microseconds): without format="ISO8601" pandas guesses the format from the first
+    row and fails on the others (depends on the pandas version)."""
+    return pd.to_datetime(values, utc=True, format="ISO8601")
+
+
 def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd.DataFrame:
     """Add slope_30m and zscore columns, computed per node in time order.
 
@@ -31,7 +38,9 @@ def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd
     - zscore: (value - rolling mean) / rolling std, using only the previous
       `window` readings of the same node (no look-ahead).
     """
-    df = df.sort_values(["node_code", "iso_timestamp"]).reset_index(drop=True)
+    df = df.copy()
+    df["_t"] = parse_timestamps(df["iso_timestamp"])   # real time: strings may differ in format
+    df = df.sort_values(["node_code", "_t"]).reset_index(drop=True)
     grouped = df.groupby("node_code")["value"]
     df["slope_30m"] = grouped.diff(steps_30m).fillna(0.0)
     min_periods = max(2, window // 2)
@@ -44,7 +53,7 @@ def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd
     # nodes, so it cancels out and a slow drift stands out. With a single node
     # this feature is 0.
     node_dev = df["value"] - df.groupby("node_code")["value"].transform("median")
-    df["peer_dev"] = node_dev - node_dev.groupby(df["iso_timestamp"]).transform("median")
+    df["peer_dev"] = node_dev - node_dev.groupby(df["_t"]).transform("median")
 
     # zscore_peer: robust Z-score (median / MAD) of peer_dev over the whole batch.
     # NOTE: it relies on the fridges sharing a daily cycle (true in the simulator,
@@ -52,7 +61,7 @@ def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd
     centre = df["peer_dev"].median()
     sigma = 1.4826 * (df["peer_dev"] - centre).abs().median()
     df["zscore_peer"] = (df["peer_dev"] - centre) / sigma if sigma > 0 else 0.0
-    return df
+    return df.drop(columns="_t")
 
 
 def detect_all(df: pd.DataFrame, contamination: float = 0.04, window: int = 24,
@@ -120,7 +129,7 @@ def build_events(res: pd.DataFrame, max_c: float = MAX_TEMP_C,
     """Turn the output of detect_all() into a short list of events (one per episode)."""
     events = []
     res = res.copy()
-    res["_ts"] = pd.to_datetime(res["iso_timestamp"], utc=True)
+    res["_ts"] = parse_timestamps(res["iso_timestamp"])
     for node, g in res.sort_values(["node_code", "_ts"]).groupby("node_code"):
         g = g.reset_index(drop=True)
         values = g["value"].to_numpy()
