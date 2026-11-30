@@ -161,7 +161,16 @@ class AnomalyAndForecastEventSerializer(serializers.ModelSerializer):
 class OnChainZKReceiptSerializer(serializers.ModelSerializer):
     class Meta:
         model = OnChainZKReceipt
-        exclude = ["salt_hex"]  # le sel reste en base, jamais expose
+        fields = "__all__"
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request is not None and request.user.role == "PHARMACIST":
+            public = dict(data.get("public_inputs_json") or {})
+            public.pop("transfer", None)  # contient le numéro de lot
+            data["public_inputs_json"] = public
+        return data
 
 
 class AgentLoopExecutionSerializer(serializers.ModelSerializer):
@@ -216,6 +225,13 @@ class OnChainZKReceiptViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = OnChainZKReceipt.objects.select_related("agent_execution").order_by("-block_number")
     serializer_class = OnChainZKReceiptSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if user.role == "PHARMACIST":  # un pharmacien ne voit que les reçus de son gouvernorat
+            qs = qs.filter(public_inputs_json__governorate=user.governorate)
+        return qs
 
 
 # ===================== 5. Webhook Darja -> agent =====================
