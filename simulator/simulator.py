@@ -165,7 +165,7 @@ def send_packets(packets, target):
         stub = pb2_grpc.TelemetryIngestServiceStub(channel)
         ack = stub.StreamTelemetry(gen())
     print(f"sent={len(packets)} accepted={ack.accepted_count} "
-          f"anomaly_triggered={ack.anomaly_triggered} agent_thread_id={ack.agent_thread_id!r}")
+          f"anomaly_triggered={ack.anomaly_triggered} agent_thread_id={ack.agent_thread_id!r} detection_failed={ack.detection_failed}")
 
 
 def main():

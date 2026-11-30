@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x13tunisovereign.proto\x12\rtunisovereign\"\xae\x01\n\x0fTelemetryPacket\x12\x11\n\tnode_code\x18\x01 \x01(\t\x12\x13\n\x0bgovernorate\x18\x02 \x01(\t\x12\x13\n\x0bmetric_type\x18\x03 \x01(\t\x12\r\n\x05value\x18\x04 \x01(\x01\x12\x15\n\riso_timestamp\x18\x05 \x01(\t\x12\x16\n\x0esignature_hmac\x18\x06 \x01(\t\x12\x0c\n\x04gtin\x18\x07 \x01(\t\x12\x12\n\nlot_number\x18\x08 \x01(\t\"W\n\tIngestAck\x12\x16\n\x0e\x61\x63\x63\x65pted_count\x18\x01 \x01(\x05\x12\x19\n\x11\x61nomaly_triggered\x18\x02 \x01(\x08\x12\x17\n\x0f\x61gent_thread_id\x18\x03 \x01(\t\"1\n\x0c\x41uditRequest\x12\x11\n\tnode_code\x18\x01 \x01(\t\x12\x0e\n\x06reason\x18\x02 \x01(\t\"0\n\rAuditResponse\x12\x0e\n\x06status\x18\x01 \x01(\t\x12\x0f\n\x07tx_hash\x18\x02 \x01(\t2\xb8\x01\n\x16TelemetryIngestService\x12M\n\x0fStreamTelemetry\x12\x1e.tunisovereign.TelemetryPacket\x1a\x18.tunisovereign.IngestAck(\x01\x12O\n\x12TriggerUrgentAudit\x12\x1b.tunisovereign.AuditRequest\x1a\x1c.tunisovereign.AuditResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x13tunisovereign.proto\x12\rtunisovereign\"\xae\x01\n\x0fTelemetryPacket\x12\x11\n\tnode_code\x18\x01 \x01(\t\x12\x13\n\x0bgovernorate\x18\x02 \x01(\t\x12\x13\n\x0bmetric_type\x18\x03 \x01(\t\x12\r\n\x05value\x18\x04 \x01(\x01\x12\x15\n\riso_timestamp\x18\x05 \x01(\t\x12\x16\n\x0esignature_hmac\x18\x06 \x01(\t\x12\x0c\n\x04gtin\x18\x07 \x01(\t\x12\x12\n\nlot_number\x18\x08 \x01(\t\"q\n\tIngestAck\x12\x16\n\x0e\x61\x63\x63\x65pted_count\x18\x01 \x01(\x05\x12\x19\n\x11\x61nomaly_triggered\x18\x02 \x01(\x08\x12\x17\n\x0f\x61gent_thread_id\x18\x03 \x01(\t\x12\x18\n\x10\x64\x65tection_failed\x18\x04 \x01(\x08\"1\n\x0c\x41uditRequest\x12\x11\n\tnode_code\x18\x01 \x01(\t\x12\x0e\n\x06reason\x18\x02 \x01(\t\"0\n\rAuditResponse\x12\x0e\n\x06status\x18\x01 \x01(\t\x12\x0f\n\x07tx_hash\x18\x02 \x01(\t2\xb8\x01\n\x16TelemetryIngestService\x12M\n\x0fStreamTelemetry\x12\x1e.tunisovereign.TelemetryPacket\x1a\x18.tunisovereign.IngestAck(\x01\x12O\n\x12TriggerUrgentAudit\x12\x1b.tunisovereign.AuditRequest\x1a\x1c.tunisovereign.AuditResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -34,11 +34,11 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_TELEMETRYPACKET']._serialized_start=39
   _globals['_TELEMETRYPACKET']._serialized_end=213
   _globals['_INGESTACK']._serialized_start=215
-  _globals['_INGESTACK']._serialized_end=302
-  _globals['_AUDITREQUEST']._serialized_start=304
-  _globals['_AUDITREQUEST']._serialized_end=353
-  _globals['_AUDITRESPONSE']._serialized_start=355
-  _globals['_AUDITRESPONSE']._serialized_end=403
-  _globals['_TELEMETRYINGESTSERVICE']._serialized_start=406
-  _globals['_TELEMETRYINGESTSERVICE']._serialized_end=590
+  _globals['_INGESTACK']._serialized_end=328
+  _globals['_AUDITREQUEST']._serialized_start=330
+  _globals['_AUDITREQUEST']._serialized_end=379
+  _globals['_AUDITRESPONSE']._serialized_start=381
+  _globals['_AUDITRESPONSE']._serialized_end=429
+  _globals['_TELEMETRYINGESTSERVICE']._serialized_start=432
+  _globals['_TELEMETRYINGESTSERVICE']._serialized_end=616
 # @@protoc_insertion_point(module_scope)

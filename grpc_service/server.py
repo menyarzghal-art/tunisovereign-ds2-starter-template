@@ -79,6 +79,7 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
         accepted = 0
         rejected = 0
         anomaly = False
+        detection_failed = False
 
         def flush():
             if buffer:
@@ -131,9 +132,10 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
             logger.info("detection: %s", summary)
         except Exception:
             logger.exception("anomaly detection failed")
+            detection_failed = True
         logger.info("stream done: accepted=%d rejected=%d anomaly=%s", accepted, rejected, anomaly)
         return pb2.IngestAck(accepted_count=accepted, anomaly_triggered=anomaly,
-                             agent_thread_id="")  # agent wiring comes at J6
+                             agent_thread_id="", detection_failed=detection_failed)  # agent wiring comes at J6
 
     def TriggerUrgentAudit(self, request, context):
         logger.info("urgent audit requested for %s: %s", request.node_code, request.reason)
