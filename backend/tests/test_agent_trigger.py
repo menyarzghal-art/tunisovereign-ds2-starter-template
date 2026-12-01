@@ -91,11 +91,50 @@ def test_diversion_payload_has_lot_information(agent, world, django_capture_on_c
     assert payload["batch_id"] == str(batch.id)
 
 
-def test_thermal_payload_has_no_lot_information(agent, world, django_capture_on_commit_callbacks):
-    node, _ = world
+def test_diversion_payload_has_the_lot_quantity_too(agent, world, django_capture_on_commit_callbacks):
+    node, batch = world
+    with django_capture_on_commit_callbacks(execute=True):
+        make_event(node, anomaly_type="DIVERSION", batch=batch)
+    assert agent.call_args.args[1]["quantity"] == 100
+
+
+def test_thermal_payload_with_one_lot_has_gtin_and_quantity(agent, world, django_capture_on_commit_callbacks):
+    node, batch = world
     with django_capture_on_commit_callbacks(execute=True):
         make_event(node)
-    assert "gtin" not in agent.call_args.args[1]
+    payload = agent.call_args.args[1]
+    assert payload["gtin"] == "6199010000118" and payload["lot_number"] == "LOT-X"
+    assert payload["quantity"] == 100 and payload["batch_id"] == str(batch.id)
+    assert payload["batches"] == [{"gtin": "6199010000118", "lot_number": "LOT-X",
+                                   "batch_id": str(batch.id), "quantity": 100}]
+
+
+def test_thermal_payload_with_several_lots_does_not_guess(agent, world, django_capture_on_commit_callbacks):
+    node, _ = world
+    MedicineBatch.objects.create(
+        gtin="6199010000286", lot_number="LOT-Y", expiry_date=date.today() + timedelta(days=30),
+        assigned_governorate="Sfax", quantity=40, current_facility=node.facility)
+    with django_capture_on_commit_callbacks(execute=True):
+        make_event(node)
+    payload = agent.call_args.args[1]
+    assert [b["lot_number"] for b in payload["batches"]] == ["LOT-Y", "LOT-X"]   # soonest expiry first
+    assert "gtin" not in payload and "quantity" not in payload
+
+
+def test_thermal_payload_without_lot_has_no_lot_fields(agent, world, django_capture_on_commit_callbacks):
+    node, batch = world
+    batch.delete()
+    with django_capture_on_commit_callbacks(execute=True):
+        make_event(node)
+    payload = agent.call_args.args[1]
+    assert "gtin" not in payload and "batches" not in payload and "quantity" not in payload
+
+
+def test_diversion_governorate_is_the_scanning_node_governorate(agent, world, django_capture_on_commit_callbacks):
+    node, batch = world        # node in Sfax, lot assigned to Tunis, scanned in Sfax
+    with django_capture_on_commit_callbacks(execute=True):
+        make_event(node, anomaly_type="DIVERSION", batch=batch)
+    assert agent.call_args.args[1]["governorate"] == "Sfax" != batch.assigned_governorate
 
 
 def test_existing_agent_execution_is_skipped(agent, world, django_capture_on_commit_callbacks):
