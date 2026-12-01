@@ -3,16 +3,35 @@ import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+BATCH_KEYS = ("gtin", "lot_number", "batch_id", "quantity")
+
+
+def pick_batch(anomaly: dict[str, Any]) -> tuple[dict[str, Any] | None, int]:
+    """Choose the lot the agent will move. Returns (lot, number of lots to choose from).
+
+    Member B's payload: a lot given at the first level is the explicit choice and wins
+    (single lot, DIVERSION, or one run per lot). Otherwise the first entry of "batches" is
+    used (B sorts them with the closest expiry first). (None, 0) means no lot information."""
+    if anomaly.get("gtin"):
+        return {key: anomaly[key] for key in BATCH_KEYS if anomaly.get(key) is not None}, 1
+    batches = [b for b in (anomaly.get("batches") or []) if isinstance(b, dict) and b.get("gtin")]
+    if batches:
+        return batches[0], len(batches)
+    return None, 0
 
 
 def verify_scan(anomaly: dict[str, Any]) -> dict[str, Any]:
-    """Run A's GS1 skill when the event carries a scan. {} means nothing to verify."""
+    """Run A's GS1 skill when the event is a scan carrying a lot. {} means nothing to verify.
+
+    A thermal excursion is not a scan (the ColdChain skill covers it): GS1 is skipped even
+    when the event carries the lot of the fridge."""
+    if anomaly.get("anomaly_type") == "THERMAL_EXCURSION":
+        return {}
     if not (anomaly.get("gtin") and anomaly.get("lot_number")):
         return {}
     scanned = anomaly.get("scanned_governorate")
     if scanned is None and anomaly.get("anomaly_type") == "DIVERSION":
-        # assumption to confirm with B: the governorate of a DIVERSION event is where the box was scanned
-        scanned = anomaly.get("governorate")
+        scanned = anomaly.get("governorate")  # confirmed by B: the node that scanned the box
     try:
         from agent.recorder import _setup_django
         _setup_django()  # the GS1 skill reads MedicineBatch through the Django ORM
@@ -52,15 +71,17 @@ def check_cold_chain(anomaly: dict[str, Any]) -> dict[str, Any]:
 def make_commitment(state: dict[str, Any]) -> dict[str, Any]:
     """Run D's ZK skill on the approved transfer. Returns {"ok": ..., ...}.
 
+    The lot comes from the intent (chosen at intake), then from the event.
     On success the result also carries "transfer": the exact fields that were committed."""
     plan = state.get("plan", {})
+    intent = state.get("intent", {})
     anomaly = state.get("anomaly", {})
     stock = state.get("stock_info", {}).get("stock", {})
     quantity = plan.get("approved", 0)
     data = {
         "mode": "commit",
-        "batch_id": anomaly.get("batch_id") or plan.get("gtin", ""),
-        "lot_number": anomaly.get("lot_number") or "UNKNOWN",
+        "batch_id": intent.get("batch_id") or anomaly.get("batch_id") or plan.get("gtin", ""),
+        "lot_number": intent.get("lot_number") or anomaly.get("lot_number") or "UNKNOWN",
         "from_facility": plan.get("from_gov", ""),
         "to_facility": plan.get("to_gov", ""),
         "quantity": quantity,
