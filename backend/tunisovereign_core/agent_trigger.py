@@ -21,7 +21,7 @@ from django.db import close_old_connections, transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
-from .models import AgentLoopExecution, AnomalyAndForecastEvent
+from .models import AgentLoopExecution, AnomalyAndForecastEvent, MedicineBatch
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +41,22 @@ def call_agent(trigger_source: str, payload: dict):
     return run_agent(trigger_source, payload)
 
 
+def _batch_info(batch) -> dict:
+    return {"gtin": batch.gtin, "lot_number": batch.lot_number,
+            "batch_id": str(batch.id), "quantity": batch.quantity}
+
+
 def build_payload(event) -> dict:
+    """What run_agent receives. Always: thread_id, anomaly_id, node_code, governorate,
+    anomaly_type, severity, score.
+
+    DIVERSION: the lot that was scanned (gtin, lot_number, batch_id, quantity); `governorate`
+    is the governorate of the node that did the scan (not the lot's assigned one).
+    THERMAL_EXCURSION: the lots stored at the node's facility, as `batches` (soonest expiry
+    first). gtin / lot_number / batch_id / quantity are also given at top level only when
+    there is exactly one lot, because with several lots the agent must not guess. No lot at
+    the facility: none of these fields are present.
+    """
     node = event.node
     payload = {
         "thread_id": f"anomaly-{event.id}",
@@ -53,8 +68,14 @@ def build_payload(event) -> dict:
         "score": event.isolation_forest_score,
     }
     if event.anomaly_type == AnomalyAndForecastEvent.AnomalyType.DIVERSION and event.batch_id:
-        payload.update({"gtin": event.batch.gtin, "lot_number": event.batch.lot_number,
-                        "batch_id": str(event.batch_id)})
+        payload.update(_batch_info(event.batch))
+    elif event.anomaly_type == AnomalyAndForecastEvent.AnomalyType.THERMAL_EXCURSION:
+        batches = list(MedicineBatch.objects.filter(current_facility=node.facility)
+                       .order_by("expiry_date", "lot_number"))
+        if batches:
+            payload["batches"] = [_batch_info(b) for b in batches]
+            if len(batches) == 1:
+                payload.update(_batch_info(batches[0]))
     return payload
 
 
