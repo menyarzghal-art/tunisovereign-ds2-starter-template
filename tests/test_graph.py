@@ -329,13 +329,14 @@ def test_diversion_uses_its_governorate_as_the_scan_place(monkeypatch, no_django
     event = {"anomaly_type": "DIVERSION", "governorate": "Sfax", "gtin": "g", "lot_number": "l"}
 
     integrations.verify_scan(event)
-    assert seen["scanned_governorate"] == "Sfax"
+    assert seen["scanned_governorate"] == "Sfax"       # confirmed by B: the node that scanned
     integrations.verify_scan({**event, "scanned_governorate": "Tunis"})
-    assert seen["scanned_governorate"] == "Tunis"          # an explicit value wins
+    assert seen["scanned_governorate"] == "Tunis"      # an explicit value wins
+    integrations.verify_scan({**event, "anomaly_type": "MANUAL_SCAN"})
+    assert seen["scanned_governorate"] is None         # the fallback is for DIVERSION only
+    seen.clear()
     integrations.verify_scan({**event, "anomaly_type": "THERMAL_EXCURSION"})
-    assert seen["scanned_governorate"] is None             # the fallback is for DIVERSION only
-
-
+    assert seen == {}                                  # not a scan: GS1 is skipped
 def test_step_details_appear_in_the_trace():
     steps = trace_as_dicts(["intake", "ml_verify"], {"ml_verify": "cold chain OK"})
     assert steps[0] == {"step": 1, "name": "intake"}
