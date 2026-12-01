@@ -9,6 +9,10 @@ def verify_scan(anomaly: dict[str, Any]) -> dict[str, Any]:
     """Run A's GS1 skill when the event carries a scan. {} means nothing to verify."""
     if not (anomaly.get("gtin") and anomaly.get("lot_number")):
         return {}
+    scanned = anomaly.get("scanned_governorate")
+    if scanned is None and anomaly.get("anomaly_type") == "DIVERSION":
+        # assumption to confirm with B: the governorate of a DIVERSION event is where the box was scanned
+        scanned = anomaly.get("governorate")
     try:
         from agent.recorder import _setup_django
         _setup_django()  # the GS1 skill reads MedicineBatch through the Django ORM
@@ -16,12 +20,33 @@ def verify_scan(anomaly: dict[str, Any]) -> dict[str, Any]:
         return GS1BarcodeAndLotVerifierSkill().run({
             "gtin": anomaly["gtin"],
             "lot_number": anomaly["lot_number"],
-            "scanned_governorate": anomaly.get("scanned_governorate"),
+            "scanned_governorate": scanned,
         })
     except Exception:  # frontier: Django / database
         logger.exception("GS1 skill failed: rejecting the scan to be safe")
         return {"valid": False, "reasons": ["GS1_UNAVAILABLE"],
                 "diversion_suspected": False, "batch_id": None}
+
+
+def check_cold_chain(anomaly: dict[str, Any]) -> dict[str, Any]:
+    """Run B's ColdChain skill on the last readings of the fridge. {} means not applicable.
+
+    Only THERMAL_EXCURSION events with a node_code are checked. A failure returns
+    {"ok": False, ...}: the caller must treat it as "not verified", never as OK."""
+    if anomaly.get("anomaly_type") != "THERMAL_EXCURSION" or not anomaly.get("node_code"):
+        return {}
+    node_code = anomaly["node_code"]
+    try:
+        from agent.recorder import _setup_django
+        _setup_django()  # load_recent_readings reads TelemetryReading through the ORM
+        from skills.coldchain_thermal_drift import ColdChainThermalDriftSkill, load_recent_readings
+        return ColdChainThermalDriftSkill().run({
+            "readings": load_recent_readings(node_code),
+            "node_code": node_code,
+        })
+    except Exception:  # frontier: Django / database
+        logger.exception("ColdChain skill failed: the excursion stays unverified")
+        return {"ok": False, "reasons": ["COLDCHAIN_UNAVAILABLE"]}
 
 
 def make_commitment(state: dict[str, Any]) -> dict[str, Any]:

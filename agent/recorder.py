@@ -10,9 +10,21 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 TRANSFER_FIELDS = ("batch_id", "lot_number", "from_facility", "to_facility", "quantity")
 
 
-def trace_as_dicts(trace: list[str]) -> list[dict[str, Any]]:
-    """['intake', 'planner'] -> [{'step': 1, 'name': 'intake'}, {'step': 2, 'name': 'planner'}]"""
-    return [{"step": i, "name": name} for i, name in enumerate(trace, start=1)]
+def trace_as_dicts(trace: list[str], details: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """['intake', 'ml_verify'] -> [{'step': 1, 'name': 'intake'}, {'step': 2, 'name': 'ml_verify', 'detail': ...}]"""
+    steps = []
+    for i, name in enumerate(trace, start=1):
+        step: dict[str, Any] = {"step": i, "name": name}
+        if details and name in details:
+            step["detail"] = details[name]
+        steps.append(step)
+    return steps
+
+
+def is_no_action(state: dict[str, Any]) -> bool:
+    """True when the ColdChain skill confirmed that nothing is wrong: no transfer was planned."""
+    cold = state.get("cold_chain") or {}
+    return bool(cold.get("ok") and cold.get("status") == "OK" and not state.get("plan"))
 
 
 def build_record(state: dict[str, Any]) -> dict[str, Any]:
@@ -20,19 +32,25 @@ def build_record(state: dict[str, Any]) -> dict[str, Any]:
     plan = state.get("plan", {})
     errors = state.get("errors", [])
     tx_hash = state.get("tx_hash")
+    cold = state.get("cold_chain") or {}
 
-    if errors:
-        confidence = 0.0
-    else:  # heuristic: LLM plan > fallback plan, minus 0.1 per replan
-        base = 0.9 if plan.get("source") == "llm" else 0.7
-        confidence = max(0.0, round(base - 0.1 * state.get("step_count", 0), 2))
-
-    if tx_hash:
-        recommendation = (f"Transfer {plan.get('approved')} units of {plan.get('gtin')} "
-                          f"from {plan.get('from_gov')} to {plan.get('to_gov')}. "
-                          f"Anchored in tx {str(tx_hash)[:18]}...")
+    if is_no_action(state):
+        confidence = 0.8   # heuristic: a deterministic skill confirmed that nothing is wrong
+        recommendation = (f"No transfer needed: the cold chain is OK (max {cold.get('max_temp')} C, "
+                          f"last {cold.get('last_temp')} C).")
     else:
-        recommendation = "No transfer executed: " + ("; ".join(errors) or "unknown reason")
+        if errors:
+            confidence = 0.0
+        else:  # heuristic: LLM plan > fallback plan, minus 0.1 per replan
+            base = 0.9 if plan.get("source") == "llm" else 0.7
+            confidence = max(0.0, round(base - 0.1 * state.get("step_count", 0), 2))
+
+        if tx_hash:
+            recommendation = (f"Transfer {plan.get('approved')} units of {plan.get('gtin')} "
+                              f"from {plan.get('from_gov')} to {plan.get('to_gov')}. "
+                              f"Anchored in tx {str(tx_hash)[:18]}...")
+        else:
+            recommendation = "No transfer executed: " + ("; ".join(errors) or "unknown reason")
 
     return {
         "thread_id": state.get("thread_id", ""),
@@ -40,7 +58,7 @@ def build_record(state: dict[str, Any]) -> dict[str, Any]:
         "darja_transcript": state.get("transcript", ""),
         "parsed_intent_json": state.get("intent", {}),
         "mcp_tools_invoked": list(state.get("tools_invoked", [])),
-        "skills_executed": trace_as_dicts(state.get("trace", [])),
+        "skills_executed": trace_as_dicts(state.get("trace", []), state.get("trace_details")),
         "final_recommendation": recommendation,
         "confidence_score": confidence,
     }

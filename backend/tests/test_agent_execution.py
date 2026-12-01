@@ -97,3 +97,18 @@ def test_escalated_run_creates_no_receipt(db):
 
     assert AgentLoopExecution.objects.filter(thread_id="t-db-5").exists()
     assert not OnChainZKReceipt.objects.filter(agent_execution__thread_id="t-db-5").exists()
+    
+
+def test_no_action_run_is_recorded_without_a_receipt(db, monkeypatch):
+    monkeypatch.setattr(graph_module, "check_cold_chain", lambda anomaly: {
+        "ok": True, "status": "OK", "reasons": [], "max_temp": 7.1, "last_temp": 6.8})
+    result = graph_module.run_agent("ANOMALY", {
+        "thread_id": "t-db-6", "qty": 3000,
+        "anomaly_type": "THERMAL_EXCURSION", "node_code": "F1"})
+
+    assert result["status"] == "NO_ACTION"
+    execution = AgentLoopExecution.objects.get(thread_id="t-db-6")
+    assert execution.confidence_score == 0.8
+    assert execution.final_recommendation.startswith("No transfer needed")
+    assert any(s.get("detail") for s in execution.skills_executed)     # the detail is saved
+    assert not OnChainZKReceipt.objects.filter(agent_execution=execution).exists()

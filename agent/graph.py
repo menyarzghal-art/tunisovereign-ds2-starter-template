@@ -8,13 +8,23 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from agent.integrations import anchor_on_chain, make_commitment, verify_scan
+from agent.integrations import anchor_on_chain, check_cold_chain, make_commitment, verify_scan
 from agent.llm import react_plan
-from agent.recorder import save_execution, trace_as_dicts
+from agent.recorder import is_no_action, save_execution, trace_as_dicts
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
 MAX_REPLANS = 3
+SEVERITY_RANK = {"WARNING": 1, "CRITICAL": 2}
+
+
+def _rank(severity) -> int:
+    return SEVERITY_RANK.get(str(severity), 0)
+
+
+def _with_detail(state: AgentState, node: str, text: str) -> dict[str, str]:
+    """Add a one-line detail for a step, shown next to it in the trace."""
+    return {**(state.get("trace_details") or {}), node: text}
 
 
 def intake(state: AgentState) -> dict:
@@ -38,8 +48,41 @@ def mcp_context(state: AgentState) -> dict:
 
 
 def ml_verify(state: AgentState) -> dict:
-    """Confirm the anomaly (MOCK: B's ColdChain skill is not available yet)."""
-    return {"anomaly": {**state.get("anomaly", {}), "verified": True}}
+    """Confirm a thermal excursion with B's ColdChain skill (THERMAL_EXCURSION events only).
+
+    OK = nothing to fix. WARNING/CRITICAL can only raise the severity. ok False = not verified:
+    the event severity is kept and the excursion is never treated as OK."""
+    anomaly = dict(state.get("anomaly", {}))
+    cold = check_cold_chain(anomaly)
+    if not cold:
+        return {"cold_chain": {}}
+
+    event_severity = anomaly.get("severity")
+    if not cold.get("ok"):
+        reasons = ", ".join(cold.get("reasons", [])) or "unknown"
+        logger.warning("Cold chain not verified (%s): event severity kept", reasons)
+        return {"cold_chain": cold, "trace_details": _with_detail(
+            state, "ml_verify",
+            f"cold chain NOT verified ({reasons}); event severity {event_severity} kept")}
+
+    status = cold["status"]
+    if status == "OK":
+        detail = f"cold chain OK on the recent window (max {cold.get('max_temp')} C): no transfer planned"
+        if event_severity == "CRITICAL":
+            detail = ("event says CRITICAL but the recent window (4 h) shows no excursion: "
+                      "no transfer planned")
+            logger.warning("CRITICAL event contradicted by the cold chain skill (status OK)")
+        return {"cold_chain": cold, "anomaly": {**anomaly, "verified": True},
+                "trace_details": _with_detail(state, "ml_verify", detail)}
+
+    reasons = ", ".join(cold.get("reasons", [])) or "no reason given"
+    severity = event_severity if _rank(event_severity) >= _rank(status) else status
+    detail = (f"{status} confirmed ({reasons}; {cold.get('excursion_minutes')} min above the limit); "
+              f"severity {severity}")
+    return {"cold_chain": cold,
+            "anomaly": {**anomaly, "severity": severity, "event_severity": event_severity,
+                        "verified": True},
+            "trace_details": _with_detail(state, "ml_verify", detail)}
 
 
 def planner(state: AgentState) -> dict:
@@ -126,6 +169,14 @@ def route_after_intake(state: AgentState) -> Literal["mcp_context", "alert_audit
     return "alert_auditor" if gs1 and not gs1.get("valid") else "mcp_context"
 
 
+def route_after_ml(state: AgentState) -> Literal["planner", "record"]:
+    """Conditional edge: the cold chain is confirmed OK -> nothing to fix, skip the planning.
+
+    A skill failure (ok False) or no skill at all never skips the planning."""
+    cold = state.get("cold_chain") or {}
+    return "record" if cold.get("ok") and cold.get("status") == "OK" else "planner"
+
+
 def route_after_policy(state: AgentState) -> Literal["human_approval", "replan", "alert_auditor"]:
     """Conditional edge: where to go after the Policy_Gate."""
     if state.get("policy_ok"):
@@ -162,7 +213,7 @@ def build_graph(checkpointer=None):
     builder.add_edge(START, "intake")
     builder.add_conditional_edges("intake", route_after_intake)
     builder.add_edge("mcp_context", "ml_verify")
-    builder.add_edge("ml_verify", "planner")
+    builder.add_conditional_edges("ml_verify", route_after_ml)
     builder.add_edge("planner", "policy_gate")
     builder.add_conditional_edges("policy_gate", route_after_policy)
     builder.add_edge("replan", "planner")              # the cycle
@@ -192,6 +243,10 @@ def _explain(thread_id: str, values: dict, paused: bool) -> str:
             f"from {plan.get('from_gov')} to {plan.get('to_gov')}") if plan else "the requested transfer"
     if paused:
         return head + f"CRITICAL anomaly: waiting for an auditor to approve the transfer of {move}."
+    if is_no_action(values):
+        cold = values["cold_chain"]
+        return head + (f"No transfer needed: the cold chain check found no excursion "
+                       f"(max {cold.get('max_temp')} C, last {cold.get('last_temp')} C).")
     if values.get("tx_hash"):
         return head + (f"Transfer of {move} approved. Commitment {str(values.get('commitment'))[:18]}... "
                        f"anchored in tx {str(values['tx_hash'])[:18]}... "
@@ -204,12 +259,19 @@ def _result(thread_id: str, graph, config: dict) -> dict:
     """Public result of a run: the dict returned to the other members."""
     snapshot = graph.get_state(config)
     values, paused = snapshot.values, bool(snapshot.next)
-    status = "PAUSED" if paused else ("ANCHORED" if values.get("tx_hash") else "ESCALATED")
+    if paused:
+        status = "PAUSED"
+    elif values.get("tx_hash"):
+        status = "ANCHORED"
+    elif is_no_action(values):
+        status = "NO_ACTION"
+    else:
+        status = "ESCALATED"
     return {
         "thread_id": thread_id,
-        "status": status,                      # PAUSED | ANCHORED | ESCALATED | FAILED
+        "status": status,                      # PAUSED | ANCHORED | NO_ACTION | ESCALATED | FAILED
         "final_explanation": _explain(thread_id, values, paused),
-        "skills_trace": trace_as_dicts(values.get("trace", [])),
+        "skills_trace": trace_as_dicts(values.get("trace", []), values.get("trace_details")),
         "tx_hash": values.get("tx_hash"),
         "errors": values.get("errors", []),
     }
@@ -227,7 +289,8 @@ def run_agent(trigger_source: str, payload: dict) -> dict:
     """Official entry point (A's REST endpoint, B's detection). Never raises.
 
     Returns {thread_id, status, final_explanation, skills_trace, tx_hash, errors}.
-    A CRITICAL anomaly returns status PAUSED until resume_agent() is called."""
+    status: PAUSED (CRITICAL, waiting for resume_agent), ANCHORED, NO_ACTION (the cold chain
+    check found nothing wrong), ESCALATED or FAILED."""
     thread_id = payload.get("thread_id") or f"thread-{uuid.uuid4().hex[:8]}"
     config = {"configurable": {"thread_id": thread_id}}
     try:
