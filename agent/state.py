@@ -18,7 +18,9 @@ class AgentState(TypedDict, total=False):
     human_approved: bool        # decision of the human auditor (CRITICAL cases)
     tools_invoked: list[str]    # MCP tools called by the LLM (for AgentLoopExecution)
     trace: list[str]            # names of the graph steps executed, in order
+    trace_details: dict[str, str]  # optional detail per step, shown next to the trace
     gs1: dict[str, Any]         # result of A's GS1 skill ({} = no scan to verify)
+    cold_chain: dict[str, Any]  # result of B's ColdChain skill ({} = not applicable)
     zk_salt: str                # salt of the commitment: must stay off-chain
     zk_public: dict[str, Any]   # public inputs of the commitment (units, max_units)
     zk_transfer: dict[str, Any] # committed transfer details (needed to verify the receipt)
