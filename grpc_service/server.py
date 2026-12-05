@@ -43,6 +43,7 @@ from django.db import close_old_connections  # noqa: E402
 import tunisovereign_pb2 as pb2  # noqa: E402
 import tunisovereign_pb2_grpc as pb2_grpc  # noqa: E402
 from skills.gs1_verifier import GS1BarcodeAndLotVerifierSkill  # noqa: E402
+from tunisovereign_core import agent_trigger  # noqa: E402
 from tunisovereign_core.detection_service import run_detection  # noqa: E402
 from tunisovereign_core.models import PharmacyNode, TelemetryReading  # noqa: E402
 
@@ -80,6 +81,7 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
         rejected = 0
         anomaly = False
         detection_failed = False
+        agent_thread_id = ""
 
         def flush():
             if buffer:
@@ -129,13 +131,15 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
         try:  # detection must never break the stream
             summary = run_detection(set(nodes))
             anomaly = summary["critical"] > 0   # only CRITICAL events count as a trigger
+            if agent_trigger.autorun_enabled():   # one thread per CRITICAL event, comma separated
+                agent_thread_id = ",".join(f"anomaly-{i}" for i in summary["critical_event_ids"])
             logger.info("detection: %s", summary)
         except Exception:
             logger.exception("anomaly detection failed")
             detection_failed = True
         logger.info("stream done: accepted=%d rejected=%d anomaly=%s", accepted, rejected, anomaly)
         return pb2.IngestAck(accepted_count=accepted, anomaly_triggered=anomaly,
-                             agent_thread_id="", detection_failed=detection_failed)  # agent wiring comes at J6
+                             agent_thread_id=agent_thread_id, detection_failed=detection_failed)  # agent wiring comes at J6
 
     def TriggerUrgentAudit(self, request, context):
         logger.info("urgent audit requested for %s: %s", request.node_code, request.reason)
