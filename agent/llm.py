@@ -54,6 +54,23 @@ def get_llm() -> ChatGroq:
                     temperature=0, timeout=30, max_retries=2)
 
 
+def log_llm_failure(exc: Exception, what: str) -> None:
+    """One readable warning when the LLM is unavailable (the traceback only appears at DEBUG)."""
+    status = getattr(exc, "status_code", None)
+    if status == 401:
+        logger.warning("%s: Groq rejected the API key (401). Put your own key in GROQ_API_KEY "
+                       "(.env). Using the deterministic fallback.", what)
+    elif status == 404:
+        logger.warning("%s: Groq does not know the model %r (404). Check GROQ_MODEL in .env. "
+                       "Using the deterministic fallback.", what, os.environ.get("GROQ_MODEL"))
+    elif status == 429:
+        logger.warning("%s: Groq rate limit reached (429). Using the deterministic fallback.", what)
+    else:
+        logger.warning("%s: LLM unavailable (%s: %s). Using the deterministic fallback.",
+                       what, type(exc).__name__, str(exc)[:200])
+    logger.debug("%s: LLM failure details", what, exc_info=True)
+
+
 def _fallback_plan(gtin: str, from_gov: str, qty: int) -> dict:
     """Deterministic plan used when the LLM fails."""
     plan = mcp_tools.plan_emergency_rebalancing(gtin, from_gov, qty)
@@ -87,8 +104,8 @@ def react_plan(gtin: str, from_gov: str, qty: int) -> dict:
         start, end = text.find("{"), text.rfind("}")
         plan = RebalancePlan.model_validate_json(text[start:end + 1])
         return {**plan.model_dump(), "source": "llm", "tools_used": tools_used}
-    except Exception:  # frontier: LLM / network / invalid JSON
-        logger.exception("LLM planning failed, using fallback")
+    except Exception as exc:  # frontier: LLM / network / invalid JSON
+        log_llm_failure(exc, "Planner")
         return _fallback_plan(gtin, from_gov, qty)
 
 

@@ -8,13 +8,16 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from agent.integrations import anchor_on_chain, check_cold_chain, make_commitment, verify_scan
+from agent.integrations import (anchor_on_chain, check_cold_chain, make_commitment,
+                                pick_batch, verify_scan)
 from agent.llm import react_plan
 from agent.recorder import is_no_action, save_execution, trace_as_dicts
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
 MAX_REPLANS = 3
+DEMO_GTIN = "06191234567890"   # used only when the event carries no lot at all
+DEMO_QTY = 3000
 SEVERITY_RANK = {"WARNING": 1, "CRITICAL": 2}
 
 
@@ -28,17 +31,29 @@ def _with_detail(state: AgentState, node: str, text: str) -> dict[str, str]:
 
 
 def intake(state: AgentState) -> dict:
-    """Read the trigger, set the intent and verify the scan with A's GS1 skill (if any)."""
+    """Read the trigger, pick the lot to move and verify the scan with A's GS1 skill (scans only)."""
     logger.info("Intake: %s", state.get("trigger_source"))
     anomaly = state.get("anomaly", {})
-    return {
-        "intent": {"action": "REBALANCE", "gtin": anomaly.get("gtin", "06191234567890"),
-                   "from_gov": anomaly.get("governorate", "Tunis"),
-                   "qty": anomaly.get("qty", 3000)},
+    batch, lot_count = pick_batch(anomaly)
+    batch = batch or {}
+    qty = anomaly.get("qty") or batch.get("quantity") or DEMO_QTY
+    update = {
+        "intent": {"action": "REBALANCE", "gtin": batch.get("gtin") or DEMO_GTIN,
+                   "from_gov": anomaly.get("governorate", "Tunis"), "qty": int(qty),
+                   "lot_number": batch.get("lot_number"), "batch_id": batch.get("batch_id")},
         "gs1": verify_scan(anomaly),
         "step_count": 0,
         "errors": [],
     }
+    if lot_count > 1:
+        update["trace_details"] = _with_detail(
+            state, "intake",
+            f"{lot_count} lots in the facility: handling lot {batch.get('lot_number')} "
+            f"(closest expiry first); each other lot needs its own run")
+    elif lot_count == 0 and anomaly.get("anomaly_type"):
+        update["trace_details"] = _with_detail(
+            state, "intake", "no lot in the payload: demo default GTIN and quantity")
+    return update
 
 
 def mcp_context(state: AgentState) -> dict:
@@ -290,7 +305,7 @@ def run_agent(trigger_source: str, payload: dict) -> dict:
 
     Returns {thread_id, status, final_explanation, skills_trace, tx_hash, errors}.
     status: PAUSED (CRITICAL, waiting for resume_agent), ANCHORED, NO_ACTION (the cold chain
-    check found nothing wrong), ESCALATED or FAILED."""
+    check found nothing wrong), ESCALATED or FAILED. One run moves one lot."""
     thread_id = payload.get("thread_id") or f"thread-{uuid.uuid4().hex[:8]}"
     config = {"configurable": {"thread_id": thread_id}}
     try:
