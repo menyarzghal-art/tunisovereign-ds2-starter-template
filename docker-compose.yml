@@ -121,7 +121,7 @@ services:
     <<: *python-app
     profiles: ["sim"]
     restart: "no"
-    command: python simulator/tunisian_simulator.py --seed 42
+    command: python simulator/simulator.py --send --target grpc:50051 --seed 42 --anomalies
     depends_on:
       - grpc
 
