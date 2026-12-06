@@ -42,30 +42,35 @@ def load_temperature_frame(node_codes=None) -> pd.DataFrame:
 
 
 def _create_thermal_events(df, nodes, contamination):
-    """Create THERMAL_EXCURSION events (MEDIUM or CRITICAL). Returns (critical, medium) counts."""
+    """Create THERMAL_EXCURSION events (MEDIUM or CRITICAL).
+    Returns (ids of the new CRITICAL events, number of new MEDIUM events)."""
     res = detect_all(df, contamination=contamination)
     existing = {(e.node_id, e.severity, round(e.isolation_forest_score, 4))
                 for e in AnomalyAndForecastEvent.objects.filter(
                     anomaly_type="THERMAL_EXCURSION", node__in=list(nodes.values()))}
-    counts = {"CRITICAL": 0, "MEDIUM": 0}
+    critical_ids, medium = [], 0
     for ev in build_events(res):
         node = nodes[ev["node_code"]]
         key = (node.id, ev["severity"], round(ev["score"], 4))
         if key in existing:      # same episode already stored by a previous run
             continue
-        AnomalyAndForecastEvent.objects.create(      # ORM create: fires post_save
+        created = AnomalyAndForecastEvent.objects.create(      # ORM create: fires post_save
             node=node, anomaly_type="THERMAL_EXCURSION", severity=ev["severity"],
             isolation_forest_score=ev["score"])
         existing.add(key)
-        counts[ev["severity"]] += 1
+        if ev["severity"] == "CRITICAL":
+            critical_ids.append(created.id)
+        else:
+            medium += 1
         logger.info("event %s %s node=%s %s..%s max=%.2f", ev["anomaly_type"], ev["severity"],
                     ev["node_code"], ev["start"], ev["end"], ev["max_temp"])
-    return counts["CRITICAL"], counts["MEDIUM"]
+    return critical_ids, medium
 
 
 def _create_diversion_events(nodes):
-    """One DIVERSION + CRITICAL event per (node, lot) with a wrong-governorate scan."""
-    created = 0
+    """One DIVERSION + CRITICAL event per (node, lot) with a wrong-governorate scan.
+    Returns the ids of the new events."""
+    created = []
     scans = TelemetryReading.objects.filter(
         metric_type="SCAN", node__in=list(nodes.values()),
         scan_payload__diversion_suspected=True).order_by("timestamp")
@@ -76,20 +81,21 @@ def _create_diversion_events(nodes):
         key = (scan.node_id, batch.pk if batch else None)
         if key in seen:
             continue
-        AnomalyAndForecastEvent.objects.create(
+        event = AnomalyAndForecastEvent.objects.create(
             node=scan.node, batch=batch, anomaly_type="DIVERSION", severity="CRITICAL",
             isolation_forest_score=0.0)   # 0.0 = not an ML detection, rule-based GS1 verdict
         seen.add(key)
-        created += 1
+        created.append(event.id)
     return created
 
 
 def run_detection(node_codes=None, contamination=CONTAMINATION) -> dict:
     """Detect anomalies for the given nodes (all nodes if None) and store the events.
 
-    Returns {"critical": n, "medium": n, "diversion": n}: numbers of NEW events.
+    Returns {"critical": n, "medium": n, "diversion": n, "critical_event_ids": [ids]}:
+    numbers of NEW events, and the ids of the new CRITICAL ones (thermal and diversion).
     """
-    summary = {"critical": 0, "medium": 0, "diversion": 0}
+    summary = {"critical": 0, "medium": 0, "diversion": 0, "critical_event_ids": []}
     qs = PharmacyNode.objects.all()
     if node_codes:
         qs = qs.filter(node_code__in=list(node_codes))
@@ -99,7 +105,10 @@ def run_detection(node_codes=None, contamination=CONTAMINATION) -> dict:
 
     df = load_temperature_frame(nodes.keys())
     if len(df) >= 20:   # not enough history to say anything meaningful
-        summary["critical"], summary["medium"] = _create_thermal_events(df, nodes, contamination)
-    summary["diversion"] = _create_diversion_events(nodes)
-    summary["critical"] += summary["diversion"]   # DIVERSION is always CRITICAL
+        thermal_ids, summary["medium"] = _create_thermal_events(df, nodes, contamination)
+        summary["critical_event_ids"] += thermal_ids
+    diversion_ids = _create_diversion_events(nodes)
+    summary["diversion"] = len(diversion_ids)
+    summary["critical_event_ids"] += diversion_ids     # DIVERSION is always CRITICAL
+    summary["critical"] = len(summary["critical_event_ids"])
     return summary

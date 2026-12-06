@@ -61,7 +61,7 @@ def test_running_twice_does_not_duplicate_events(world):
     add_temperatures(nodes, hot_node="S-1")
     run_detection()
     again = run_detection()
-    assert again == {"critical": 0, "medium": 0, "diversion": 0}
+    assert again == {"critical": 0, "medium": 0, "diversion": 0, "critical_event_ids": []}
     assert AnomalyAndForecastEvent.objects.count() == 1
 
 
@@ -108,3 +108,23 @@ def test_events_are_created_with_the_orm_so_post_save_fires(world, monkeypatch):
     finally:
         post_save.disconnect(receiver, sender=AnomalyAndForecastEvent)
     assert seen == ["CRITICAL"]
+
+
+def test_summary_lists_the_ids_of_new_critical_events(world):
+    nodes, _ = world
+    add_temperatures(nodes, hot_node="S-1")
+    summary = run_detection()
+    ids = set(AnomalyAndForecastEvent.objects.filter(severity="CRITICAL").values_list("id", flat=True))
+    assert summary["critical"] == 1 and set(summary["critical_event_ids"]) == ids
+    assert run_detection()["critical_event_ids"] == []          # nothing new the second time
+
+
+def test_summary_ids_include_diversion_events(world):
+    nodes, batch = world
+    add_temperatures(nodes)
+    TelemetryReading.objects.create(
+        node=nodes["TA-1"], timestamp=START, metric_type="SCAN", value=0.0, ingestion_protocol="gRPC",
+        scan_payload={"diversion_suspected": True, "batch_id": str(batch.id)})
+    summary = run_detection()
+    diversion = AnomalyAndForecastEvent.objects.get(anomaly_type="DIVERSION")
+    assert summary["diversion"] == 1 and diversion.id in summary["critical_event_ids"]
