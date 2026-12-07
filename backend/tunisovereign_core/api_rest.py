@@ -5,6 +5,10 @@ API REST (DRF + SimpleJWT) pour le Track 2 PharmaSovereign-TN.
 - POST /api/auth/refresh/
 - /api/v1/facilities|nodes|batches|custody-transfers|telemetry|anomalies|zk-receipts/
 - POST /api/v1/darja-intent/ (déclenche l'agent LangGraph de C)
+- POST /api/v1/agent/approve/ (porte humaine : reprend un thread en pause)
+- POST /api/v1/scan/         (scan GS1 mobile du pharmacien)
+Filtres (django-filter) : ?governorate=Sfax, ?node=3, ?metric_type=TEMP, ?severity=CRITICAL,
+?anomaly_type=DIVERSION, ?gtin=..., ?status=PENDING ; tri : ?ordering=-timestamp
 """
 from rest_framework import serializers, viewsets, permissions, status
 from rest_framework.decorators import api_view, permission_classes
@@ -176,17 +180,22 @@ class AgentLoopExecutionSerializer(serializers.ModelSerializer):
 class MedicalFacilityViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewsets.ModelViewSet):
     queryset = MedicalFacility.objects.all().order_by("name")
     serializer_class = MedicalFacilitySerializer
+    filterset_fields = ["facility_type", "governorate"]
+    ordering_fields = ["name", "created_at"]
 
 
 class PharmacyNodeViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewsets.ModelViewSet):
     queryset = PharmacyNode.objects.select_related("facility").order_by("node_code")
     serializer_class = PharmacyNodeSerializer
+    filterset_fields = ["facility", "node_type", "is_active"]
     governorate_lookup = "facility__governorate"
 
 
 class MedicineBatchViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewsets.ModelViewSet):
     queryset = MedicineBatch.objects.select_related("current_facility").order_by("lot_number")
     serializer_class = MedicineBatchSerializer
+    filterset_fields = ["gtin", "lot_number", "assigned_governorate", "current_facility"]
+    ordering_fields = ["expiry_date", "quantity", "lot_number"]
     governorate_lookup = "current_facility__governorate"
     write_permission = IsRegionalAuditor
 
@@ -194,6 +203,8 @@ class MedicineBatchViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewse
 class CustodyTransferViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewsets.ModelViewSet):
     queryset = CustodyTransfer.objects.select_related("batch", "from_facility", "to_facility").order_by("-timestamp")
     serializer_class = CustodyTransferSerializer
+    filterset_fields = ["batch", "status", "from_facility", "to_facility"]
+    ordering_fields = ["timestamp", "quantity"]
     governorate_lookup = "from_facility__governorate"
     write_permission = IsPharmacist
 
@@ -201,6 +212,8 @@ class CustodyTransferViewSet(ActionPermissionsMixin, GovernorateScopeMixin, view
 class TelemetryReadingViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewsets.ModelViewSet):
     queryset = TelemetryReading.objects.select_related("node").order_by("-timestamp")
     serializer_class = TelemetryReadingSerializer
+    filterset_fields = ["node", "metric_type", "ingestion_protocol"]
+    ordering_fields = ["timestamp", "value"]
     governorate_lookup = "node__facility__governorate"
     write_permission = IsPharmacist
 
@@ -208,6 +221,8 @@ class TelemetryReadingViewSet(ActionPermissionsMixin, GovernorateScopeMixin, vie
 class AnomalyAndForecastEventViewSet(ActionPermissionsMixin, GovernorateScopeMixin, viewsets.ModelViewSet):
     queryset = AnomalyAndForecastEvent.objects.select_related("node").order_by("-detected_at")
     serializer_class = AnomalyAndForecastEventSerializer
+    filterset_fields = ["node", "severity", "anomaly_type", "batch"]
+    ordering_fields = ["detected_at", "isolation_forest_score"]
     governorate_lookup = "node__facility__governorate"
     write_permission = IsAgentService
 
@@ -215,28 +230,12 @@ class AnomalyAndForecastEventViewSet(ActionPermissionsMixin, GovernorateScopeMix
 class OnChainZKReceiptViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = OnChainZKReceipt.objects.select_related("agent_execution").order_by("-block_number")
     serializer_class = OnChainZKReceiptSerializer
+    filterset_fields = ["network_name", "is_verified_on_chain", "tx_hash"]
+    ordering_fields = ["block_number", "created_at"]
     permission_classes = [permissions.IsAuthenticated]
 
 
 # ===================== 5. Webhook Darja -> agent =====================
-@api_view(["POST"])
-@permission_classes([IsPharmacist])  # authentification obligatoire
-def darja_intent_webhook(request):
-    """POST /api/v1/darja-intent/ : déclenche la boucle LangGraph (écrite par le Membre C)."""
-    payload = dict(request.data)
-    payload.setdefault("thread_id", "drf-darja-webhook-001")
-    payload.setdefault("darja_input", "nheb nverifi lot LOT-INS-2026A fi Sfax")
-    try:
-        from agent.langgraph_agent import run_sovereign_agent_loop  # fourni par C
-    except ImportError:
-        return Response(
-            {"status": "agent_not_ready", "thread_id": payload["thread_id"],
-             "detail": "L'agent LangGraph n'est pas encore branché (Membre C)."},
-            status=status.HTTP_202_ACCEPTED,
-        )
-    return Response(run_sovereign_agent_loop(payload), status=status.HTTP_200_OK)
-
-# ===================== 6. Scan GS1 =====================
 @api_view(["POST"])
 @permission_classes([IsPharmacist])
 def darja_intent_webhook(request):
@@ -251,11 +250,17 @@ def darja_intent_webhook(request):
     payload["requested_by"] = request.user.username
 
     node_code = payload.get("node_code")
-    if node_code and request.user.role == "PHARMACIST":
+    node = None
+    if node_code:
         node = PharmacyNode.objects.select_related("facility").filter(node_code=node_code).first()
-        if node is not None and node.facility.governorate != request.user.governorate:
+        if node is None:
+            return Response({"detail": "Noeud inconnu."}, status=status.HTTP_404_NOT_FOUND)
+        if request.user.role == "PHARMACIST" and node.facility.governorate != request.user.governorate:
             return Response({"detail": "Ce noeud n'appartient pas à votre gouvernorat."},
                             status=status.HTTP_403_FORBIDDEN)
+    # "verifie le lot X" : le controle GS1 se fait depuis le gouvernorat du noeud (ou de l'utilisateur)
+    payload["scanned_governorate"] = node.facility.governorate if node else request.user.governorate
+    payload["governorate"] = payload["scanned_governorate"]
     try:
         from agent.graph import run_agent
     except ImportError:
@@ -308,6 +313,7 @@ def agent_executions(request):
         })
     return Response(out, status=status.HTTP_200_OK)
 
+# ===================== 6. Scan GS1 =====================
 @api_view(["POST"])
 @permission_classes([IsPharmacist])
 def scan_barcode(request):

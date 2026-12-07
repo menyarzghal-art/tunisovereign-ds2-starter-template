@@ -1,5 +1,6 @@
 """Adapters between the graph and the other members' real components (safe failure modes)."""
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,44 @@ def pick_batch(anomaly: dict[str, Any]) -> tuple[dict[str, Any] | None, int]:
     if batches:
         return batches[0], len(batches)
     return None, 0
+
+
+def parse_darja(text: str) -> dict[str, Any]:
+    """Run C's DarjaIntentParserSkill on a pharmacist command. Never raises.
+
+    LLM first (Groq) when DARJA_USE_LLM is true, keyword fallback otherwise or on failure."""
+    use_llm = os.getenv("DARJA_USE_LLM", "true").strip().lower() in ("1", "true", "yes", "on")
+    try:
+        from skills.darja_intent_parser import DarjaIntentParserSkill
+        return DarjaIntentParserSkill(use_llm=use_llm).run({"text": text})
+    except Exception:  # frontier: LLM / skill
+        logger.exception("Darja skill failed")
+        return {"ok": False, "skill": "DarjaIntentParserSkill", "source": "error",
+                "intent": {"action": "UNKNOWN"}}
+
+
+def resolve_lot(lot_number: str | None, gtin: str | None = None) -> dict[str, Any] | None:
+    """Find a lot in the database from what the pharmacist said (lot number, maybe a GTIN).
+
+    Returns {gtin, lot_number, batch_id, quantity, governorate} or None (unknown lot or no DB)."""
+    if not lot_number:
+        return None
+    try:
+        from agent.recorder import _setup_django
+        _setup_django()
+        from tunisovereign_core.models import MedicineBatch
+        qs = MedicineBatch.objects.select_related("current_facility").filter(
+            lot_number__iexact=lot_number)
+        if gtin:
+            qs = qs.filter(gtin=gtin)
+        batch = qs.first()
+    except Exception:  # frontier: Django / database
+        logger.exception("Lot lookup failed")
+        return None
+    if batch is None:
+        return None
+    return {"gtin": batch.gtin, "lot_number": batch.lot_number, "batch_id": str(batch.id),
+            "quantity": batch.quantity, "governorate": batch.current_facility.governorate}
 
 
 def verify_scan(anomaly: dict[str, Any]) -> dict[str, Any]:
@@ -85,7 +124,8 @@ def make_commitment(state: dict[str, Any]) -> dict[str, Any]:
         "from_facility": plan.get("from_gov", ""),
         "to_facility": plan.get("to_gov", ""),
         "quantity": quantity,
-        "manifest_quantity": anomaly.get("manifest_quantity")
+        # PCT manifest = quantity of the lot itself when known (Track 2 rule), else the stock
+        "manifest_quantity": anomaly.get("manifest_quantity") or intent.get("lot_quantity")
         or stock.get(plan.get("from_gov"), quantity),
     }
     try:

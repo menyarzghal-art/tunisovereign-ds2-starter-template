@@ -25,3 +25,4 @@ class AgentState(TypedDict, total=False):
     zk_public: dict[str, Any]   # public inputs of the commitment (units, max_units)
     zk_transfer: dict[str, Any] # committed transfer details (needed to verify the receipt)
     chain: dict[str, Any]       # block, network and contract returned by the anchoring
+    darja: dict[str, Any]       # result of C's DarjaIntentParserSkill (text commands only)

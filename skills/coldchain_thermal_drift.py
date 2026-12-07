@@ -4,12 +4,14 @@ Lit une courte série de températures d'un frigo et dit si la chaîne du froid
 est OK, en WARNING ou CRITICAL. Python pur : pas de Django, pas de base de données.
 Pour partir d'un frigo plutôt que d'une liste, voir load_recent_readings().
 """
+import os
 from datetime import datetime, timedelta
 
 from .base import BaseAgentSkill
 
-MAX_TEMP_C = 8.5            # limite de la chaîne du froid
-CRITICAL_MIN_MINUTES = 30   # CRITICAL : au-dessus de la limite pendant PLUS de 30 min
+# Modifiables en direct dans .env (COLD_CHAIN_MAX_C, EXCURSION_MIN_MINUTES), sans toucher au code
+MAX_TEMP_C = float(os.getenv("COLD_CHAIN_MAX_C", "8.5"))            # limite de la chaîne du froid
+CRITICAL_MIN_MINUTES = float(os.getenv("EXCURSION_MIN_MINUTES", "30"))  # CRITICAL : PLUS de 30 min
 SLOPE_WARN_C = 0.5          # WARNING : montée d'au moins 0.5 °C en 30 min ...
 WARN_NEAR_LIMIT_C = 7.0     # ... si la température est déjà à 7 °C ou plus
 SLOPE_WINDOW_MIN = 30

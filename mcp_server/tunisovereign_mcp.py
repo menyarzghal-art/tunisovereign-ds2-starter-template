@@ -1,6 +1,12 @@
 """PCT Inventory MCP server (PharmaSovereign-TN).
 
-Data: mock by default, Django database when MCP_DATA_SOURCE=db (see inventory.py)."""
+Exposes (JSON-RPC 2.0, official mcp SDK / FastMCP):
+  - 2 resources : pct://medicines/critical-shortages, pct://governorate/{gov}/stock-policy
+  - 2 tools     : query_national_stock(gtin), plan_emergency_rebalancing(gtin, from_gov, qty)
+  - 1 prompt    : emergency_rebalancing_prompt(gtin, governorate, anomaly_type)
+Data: mock by default, Django database when MCP_DATA_SOURCE=db (see inventory.py).
+Test: npx @modelcontextprotocol/inspector python mcp_server/tunisovereign_mcp.py"""
+import os
 import sys
 from pathlib import Path
 
@@ -56,5 +62,24 @@ def plan_emergency_rebalancing(gtin: str, from_gov: str, qty: int) -> dict:
             "requested": qty, "approved": approved, "surplus": surplus, "source": source}
 
 
+@mcp.prompt()
+def emergency_rebalancing_prompt(gtin: str, governorate: str, anomaly_type: str = "THERMAL_EXCURSION") -> str:
+    """Prompt template given to the LLM planner (ReAct) when an anomaly is detected."""
+    return (
+        "You are the PharmaSovereign-TN logistics agent of the Pharmacie Centrale de Tunisie. "
+        f"A {anomaly_type} anomaly was detected in {governorate} for GTIN {gtin}. "
+        "1) Call query_national_stock to read the stock per governorate. "
+        "2) Call plan_emergency_rebalancing to get a deterministic, policy-compliant transfer. "
+        "Never invent quantities: use only tool results. "
+        "Answer with ONLY a JSON object: gtin, from_gov, to_gov, qty, rationale."
+    )
+
+
 if __name__ == "__main__":
-    mcp.run()
+    # stdio by default (MCP Inspector). In Docker: MCP_TRANSPORT=sse
+    # exposes the server over HTTP (port 8765) so that it stays up as a service.
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport == "sse":
+        mcp.settings.host = os.environ.get("MCP_HOST", "0.0.0.0")
+        mcp.settings.port = int(os.environ.get("MCP_PORT", "8765"))
+    mcp.run(transport=transport)

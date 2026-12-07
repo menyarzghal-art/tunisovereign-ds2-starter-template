@@ -171,7 +171,7 @@ with tab_map:
         except AttributeError:
             fig = px.scatter_mapbox(df, mapbox_style="open-street-map", **args)
         fig.update_layout(margin=dict(l=0, r=0, t=0, b=0))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     else:
         st.warning("Aucun établissement visible : lance `python manage.py seed_data`.")
 
@@ -183,7 +183,7 @@ with tab_map:
             "Type": a["anomaly_type"], "Sévérité": a["severity"],
             "Score IF": round(a["isolation_forest_score"], 3), "Détectée": a["detected_at"],
         } for a in anomalies[:20]])
-        st.dataframe(table, use_container_width=True, hide_index=True)
+        st.dataframe(table, width="stretch", hide_index=True)
     else:
         st.info("Aucune anomalie pour le moment.")
 
@@ -196,8 +196,9 @@ with tab_temp:
         code = st.selectbox("Nœud (réfrigérateur / entrepôt)", sorted(codes), key="node_temp")
         node_id = codes[code]
 
-        readings = [t for t in fetch_all("/api/v1/telemetry/", max_pages=6)
-                    if t["node"] == node_id and t["metric_type"] == "TEMP"]
+        # filtres django-filter cote serveur : seulement ce noeud, seulement TEMP, les plus recentes
+        readings = fetch_all("/api/v1/telemetry/", max_pages=6, node=node_id,
+                             metric_type="TEMP", ordering="-timestamp")
         if readings:
             tdf = pd.DataFrame(readings)
             tdf["timestamp"] = pd.to_datetime(tdf["timestamp"])
@@ -215,7 +216,7 @@ with tab_temp:
                     y=[max(9.0, float(tdf["value"].max()))] * len(node_anoms),
                     mode="markers", marker=dict(color="red", size=14, symbol="x"), name="Anomalie détectée"))
             fig.update_layout(height=450, yaxis_title="°C", xaxis_title="Temps")
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         else:
             st.info("Aucune mesure de température pour ce nœud (le simulateur de B n'a pas encore envoyé de données).")
 
@@ -247,11 +248,42 @@ with tab_temp:
                         st.error(err or r.text)
 
 # ===================== 3. Console agent =====================
+is_auditor = st.session_state["role"] in ("REGIONAL_AUDITOR", "NATIONAL_ADMIN")
+
+
+def show_agent_result(out: dict):
+    """Affiche le resultat de run_agent / resume_agent : statut, conclusion, trace pas a pas."""
+    status_icon = {"ANCHORED": "⛓️", "PAUSED": "⏸️", "ANSWERED": "💬", "NO_ACTION": "✅",
+                   "ESCALATED": "🚨", "FAILED": "❌"}
+    st.success(f"{status_icon.get(out.get('status'), '')} Statut : {out.get('status')} "
+               f"(thread {out.get('thread_id')})")
+    if out.get("final_explanation"):
+        st.markdown(f"**Conclusion :** {out['final_explanation']}")
+    if out.get("tx_hash"):
+        st.code(out["tx_hash"], language=None)
+    trace = out.get("skills_trace") or []
+    if trace:
+        st.subheader("Trace de la boucle LangGraph")
+        for step in trace:
+            label = f"{step.get('step')}. {step.get('name')}"
+            if step.get("detail"):
+                label += f" — {step['detail']}"
+            st.markdown(f"- {label}")
+    if out.get("status") == "PAUSED":
+        st.session_state["paused_thread"] = out.get("thread_id")
+        st.warning("Anomalie CRITICAL : un auditeur doit approuver (section « Porte humaine » ci-dessous).")
+    with st.expander("Réponse complète (JSON)"):
+        st.json(out)
+
+
 with tab_agent:
     st.write("Envoie une commande (Darja ou français) : elle déclenche la boucle LangGraph.")
     codes_a = sorted(n["node_code"] for n in nodes) or ["TUN-HOP-01"]
     node_code = st.selectbox("Nœud concerné", codes_a, key="node_agent")
-    text = st.text_area("Commande du pharmacien", value="nheb nverifi lot LOT-INS-2026A fi Sfax")
+    st.caption("Exemples : « nheb nverifi lot LOT-INS-2026S » (vérification GS1), "
+               "« kadech stock mta3 6199010000118 » (stock national), "
+               "« nba3ath 200 boites mel lot LOT-INS-2026S » (transfert ancré on-chain).")
+    text = st.text_area("Commande du pharmacien", value="nheb nverifi lot LOT-INS-2026S")
     if st.button("▶ Lancer l'agent", type="primary"):
         thread_id = f"dash-{int(time.time())}"
         with st.spinner("L'agent réfléchit..."):
@@ -259,26 +291,44 @@ with tab_agent:
                 "darja_input": text, "node_code": node_code, "thread_id": thread_id})
         if err:
             st.error(err)
-        elif r.status_code == 202:
-            st.info("L'agent LangGraph n'est pas encore branché (travail du Membre C).")
-            st.json(r.json())
-        elif r.status_code != 200:
+        elif r.status_code not in (200, 202):
             st.error(f"Erreur {r.status_code} : {r.text[:500]}")
         else:
-            out = r.json()
-            st.success(f"Boucle terminée (thread {out.get('thread_id', thread_id)})")
-            for key in ("final_explanation", "final_recommendation"):
-                if out.get(key):
-                    st.markdown(f"**Conclusion :** {out[key]}")
-            trace = out.get("skills_trace") or out.get("trace") or []
-            if trace:
-                st.subheader("Trace de la boucle")
-                for i, step in enumerate(trace, 1):
-                    label = step.get("name") or step.get("node") or step.get("skill") or "étape" if isinstance(step, dict) else str(step)
-                    with st.expander(f"{i}. {label}"):
-                        st.json(step)
-            with st.expander("Réponse complète (JSON)"):
-                st.json(out)
+            show_agent_result(r.json())
+
+    st.divider()
+    st.subheader("🧑‍⚖️ Porte humaine (interrupt LangGraph)")
+    st.caption("Les cas CRITICAL s'arrêtent avant le commitment ZK. L'état est sauvegardé dans "
+               "PostgreSQL (PostgresSaver) : la reprise fonctionne même après un redémarrage.")
+    if not is_auditor:
+        st.info("Réservé aux rôles REGIONAL_AUDITOR et NATIONAL_ADMIN.")
+    else:
+        paused = st.text_input("thread_id en pause", value=st.session_state.get("paused_thread", ""),
+                               placeholder="anomaly-1")
+        c_ok, c_no = st.columns(2)
+        decision = None
+        if c_ok.button("✅ Approuver le transfert", disabled=not paused):
+            decision = True
+        if c_no.button("⛔ Refuser", disabled=not paused):
+            decision = False
+        if decision is not None:
+            with st.spinner("Reprise du thread..."):
+                r, err = api("POST", "/api/v1/agent/approve/",
+                             json={"thread_id": paused.strip(), "approved": decision})
+            if err:
+                st.error(err)
+            elif r.status_code != 200:
+                st.error(f"Erreur {r.status_code} : {r.text[:500]}")
+            else:
+                st.session_state.pop("paused_thread", None)
+                show_agent_result(r.json())
+
+        st.subheader("Dernières exécutions de l'agent")
+        r, err = api("GET", "/api/v1/agent/executions/")
+        if r is not None and r.status_code == 200 and r.json():
+            st.dataframe(pd.DataFrame(r.json()), width="stretch", hide_index=True)
+        else:
+            st.caption("Aucune exécution enregistrée.")
 
 # ===================== 4. Vérificateur =====================
 with tab_chain:
@@ -286,7 +336,7 @@ with tab_chain:
     st.write("Reçus d'ancrage on-chain enregistrés (hash d'engagement + transaction).")
     if receipts:
         rdf = pd.DataFrame(receipts)[["block_number", "tx_hash", "zk_commitment_hash", "network_name", "is_verified_on_chain"]]
-        st.dataframe(rdf, use_container_width=True, hide_index=True)
+        st.dataframe(rdf, width="stretch", hide_index=True)
     else:
         st.info("Aucun reçu pour le moment (il apparaît quand l'agent ancre une transaction sur la blockchain).")
     tx = st.text_input("Vérifier un tx_hash", placeholder="0x...")
@@ -296,6 +346,22 @@ with tab_chain:
             m = match[0]
             st.success(f"✅ Transaction connue : bloc {m['block_number']} sur {m['network_name']}")
             st.json(m)
+            if not is_auditor:
+                st.info("La relecture du contrat est réservée aux auditeurs.")
+            elif st.button("🔎 Relire le contrat sur la blockchain et recalculer le commitment"):
+                r, err = api("GET", f"/api/v1/zk-receipts/{m['id']}/verify/")
+                if err:
+                    st.error(err)
+                elif r.status_code != 200:
+                    st.error(f"Erreur {r.status_code} : {r.text[:300]}")
+                else:
+                    res = r.json()
+                    if res.get("verified"):
+                        st.success("✅ Vérifié on-chain : le contrat contient ce commitment, les quantités "
+                                   "correspondent et le commitment recalculé avec le sel est identique.")
+                    else:
+                        st.error("❌ Vérification échouée : voir le détail des contrôles.")
+                    st.json(res)
         else:
             st.error("❌ Aucun reçu avec ce tx_hash dans la base.")
     st.caption("Seul le hash d'engagement est public : aucune donnée de lot ou de patient n'est écrite on-chain.")
@@ -319,7 +385,7 @@ with tab_live:
                             break
                         if line and line.startswith("data:"):
                             events.append(json.loads(line[5:].strip()))
-                            box.dataframe(pd.DataFrame(events), use_container_width=True, hide_index=True)
+                            box.dataframe(pd.DataFrame(events), width="stretch", hide_index=True)
         except requests.RequestException as e:
             box.error(f"Flux interrompu : {e}")
         if not events:

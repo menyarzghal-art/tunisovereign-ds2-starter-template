@@ -6,7 +6,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel
 
-from agent.skills.base import BaseAgentSkill
+from skills.base import BaseAgentSkill
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ SYSTEM_PROMPT = (
     "Tu analyses une commande d'un pharmacien tunisien, écrite en darija (alphabet latin) "
     "ou en français. Réponds UNIQUEMENT avec un objet JSON ayant les clés : "
     "action (VERIFY_LOT, CHECK_STOCK, REBALANCE, COLD_CHAIN ou UNKNOWN), "
-    "gtin (14 chiffres ou null), lot_number (ou null), governorate (ou null), "
+    "gtin (8, 12, 13 ou 14 chiffres, ou null), lot_number (ou null), governorate (ou null), "
     "quantity (entier ou null). N'invente rien : mets null si l'info est absente."
 )
 
@@ -52,7 +52,7 @@ def keyword_parse(text: str) -> DarjaIntent:
         if any(w in low for w in words):
             action = name  # type: ignore[assignment]
             break
-    gtin = re.search(r"\b(\d{14})\b", text)
+    gtin = re.search(r"\b(\d{14}|\d{13}|\d{12}|\d{8})\b", text)   # GTIN-14/13/12/8
     lot = re.search(r"\blot\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-_]*)", text, re.IGNORECASE)
     qty = (re.search(r"\b(\d{1,6})\s*(?:boites?|boîtes?|unites?|unités?|units?|pieces?|pièces?)\b", text, re.IGNORECASE)
            or re.search(r"(?:qty|quantite|quantité)\s*[:=]?\s*(\d{1,6})", text, re.IGNORECASE))
@@ -69,6 +69,7 @@ def keyword_parse(text: str) -> DarjaIntent:
 class DarjaIntentParserSkill(BaseAgentSkill):
     """Parse a text command (Darja/French) into a structured intent."""
 
+    name = "darja_intent_parser"
     skill_name = "DarjaIntentParserSkill"
 
     def __init__(self, use_llm: bool = True, llm: Any = None) -> None:
@@ -85,8 +86,8 @@ class DarjaIntentParserSkill(BaseAgentSkill):
         start, end = content.find("{"), content.rfind("}")
         return DarjaIntent.model_validate(json.loads(content[start:end + 1]))
 
-    def run(self, input: dict[str, Any]) -> dict[str, Any]:
-        text = str(input.get("text", "")).strip()
+    def run(self, data: dict[str, Any]) -> dict[str, Any]:
+        text = str(data.get("text", "")).strip()
         if not text:
             return {"ok": True, "skill": self.skill_name, "source": "keywords",
                     "intent": DarjaIntent().model_dump()}

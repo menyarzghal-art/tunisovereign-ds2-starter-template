@@ -36,7 +36,17 @@ Plateforme distribuée Django 6 pour la chaîne d'approvisionnement des médicam
 | Automatisation | n8n (aux frontières uniquement) | `workflows/` |
 | Interface | Streamlit | `dashboard/` |
 
-UML : `docs/uml_class.png` (classes) et `docs/uml_sequence.png` (séquence).
+UML : `docs/uml_class.png` (classes, identique aux modèles) et `docs/uml_sequence.png` (séquence),
+sources Mermaid dans `docs/uml/`. Graphe de l'agent : `docs/agent_graph.png`.
+Contrats d'interface entre membres : `docs/CONTRACTS.md`.
+
+### Pourquoi trois protocoles
+
+| Protocole | Usage dans le projet | Pourquoi |
+|---|---|---|
+| REST (DRF + JWT) | CRUD, scan GS1 mobile, webhooks n8n, approbation de l'auditeur | simple, cacheable, compris par n8n et tout client |
+| GraphQL (Strawberry + DataLoader) | établissement -> nœuds -> 10 anomalies, lignée de custody d'un lot, traces d'agent + reçus | une seule requête imbriquée, nombre de requêtes SQL constant (pas de N+1) |
+| gRPC (proto3) | télémétrie haute fréquence du simulateur, audit urgent | binaire HTTP/2, streaming client, contrat typé `.proto` |
 
 ---
 
@@ -47,28 +57,21 @@ UML : `docs/uml_class.png` (classes) et `docs/uml_sequence.png` (séquence).
 
 ---
 
-## 3. Démarrage
+## 3. Démarrage (une seule commande)
 
 ```bash
-# 1. Configuration
 cp .env.example .env                 # Windows : copy .env.example .env
-
-# 2. Tous les services
-docker compose --profile app up -d --build
-
-# 3. Compiler le contrat puis le déployer sur Anvil
-docker run --rm -v "$PWD:/app" -w /app --user root --entrypoint forge ghcr.io/foundry-rs/foundry:latest build
-docker compose exec backend python chain/deploy.py
-
-# 4. Importer les workflows n8n, puis cliquer sur "Publish" dans chaque workflow
-docker compose exec n8n n8n import:workflow --separate --input=/workflows
+docker compose up -d --build
 ```
 
-Windows : dans PowerShell remplacer `$PWD` par `${PWD}`, dans l'invite de commandes par `%cd%`.
+C'est tout. L'ordre est garanti par les `healthcheck` et `depends_on` :
+PostgreSQL, Redis et Anvil (sains) -> `contracts` (`forge build`, puis s'arrête) -> `backend`
+(migrations, `seed_data`, déploiement du contrat **seulement s'il est absent**, Daphne) -> gRPC, MCP,
+dashboard. Anvil garde la blockchain en mémoire : après un redémarrage, le backend redéploie tout seul
+le contrat à la même adresse.
 
-Au démarrage, le service `backend` applique les migrations, crée les données de démo (`seed_data`) puis
-lance Django avec Daphne (HTTP + WebSocket). L'ordre est garanti par les `healthcheck` et
-`depends_on: condition: service_healthy` (PostgreSQL, Redis et Anvil d'abord).
+Workflows n8n (une fois) : `docker compose exec n8n n8n import:workflow --separate --input=/workflows`,
+puis ouvrir chaque workflow et cliquer sur **Publish**.
 
 | Service | URL |
 |---|---|
@@ -76,9 +79,45 @@ lance Django avec Daphne (HTTP + WebSocket). L'ordre est garanti par les `health
 | API REST | http://localhost:8000/api/v1/ |
 | Admin Django | http://localhost:8000/admin/ |
 | GraphQL | http://localhost:8000/graphql/ |
+| Flux SSE / WebSocket | http://localhost:8000/api/v1/stream/alerts/ , ws://localhost:8000/ws/alerts/?token=JWT |
 | n8n | http://localhost:5678 |
 | gRPC | localhost:50051 |
+| Serveur MCP (SSE, pour MCP Inspector) | http://localhost:8765/sse |
 | Anvil (blockchain locale, chain id 31337) | http://localhost:8545 |
+
+### Scénario de démo (2 minutes, rejouable à l'identique)
+
+```bash
+docker compose --profile sim up simulator      # ou, hors Docker : python demo.py --yes
+```
+
+1. Le simulateur envoie 12 h de températures + scans GS1 signés HMAC en **gRPC** (client-streaming).
+2. La détection (IsolationForest + Z-score + seuil 8,5 °C) crée 2 anomalies CRITICAL :
+   excursion thermique à `SFA-HOP-01` et détournement (lot de Sfax scanné à Tataouine).
+3. Les anomalies partent en temps réel (SSE/WebSocket) et vers n8n (Telegram).
+4. L'agent LangGraph se lance : le détournement est **escaladé** (GS1 : WRONG_GOVERNORATE) ;
+   l'excursion passe par MCP, le planner (LLM) et la policy gate (replan : 1200 -> 900 unités),
+   puis **se met en pause** (cas CRITICAL, état sauvé dans PostgreSQL).
+5. Dashboard, onglet *Console agent*, connecté en `auditor_pct` : section *Porte humaine*,
+   thread `anomaly-1`, **Approuver**. L'agent reprend (même dans un autre processus), crée le
+   commitment ZK, l'ancre sur Anvil et enregistre le reçu : statut `ANCHORED`, vrai `tx_hash`.
+6. Onglet *Vérificateur* : coller le `tx_hash`, **Relire le contrat** : 5 contrôles verts.
+7. Console agent : `nheb nverifi lot LOT-INS-2026S` depuis `SFA-HOP-01` (ANSWERED) puis depuis
+   `TUN-HOP-01` (ESCALATED : détournement), `nba3ath 200 boites mel lot LOT-INS-2026S` (ANCHORED).
+8. RPC unaire : `docker compose exec grpc python simulator/simulator.py --audit JEN-HOP-01 --target localhost:50051`.
+
+Hors Docker (Python 3.12+, PostgreSQL, Redis, Foundry installés) :
+
+```bash
+pip install -r requirements.txt && cp .env.example .env
+anvil &                                   # blockchain locale
+forge build && python chain/deploy.py
+cd backend && python manage.py migrate && python manage.py seed_data
+daphne -p 8000 config.asgi:application &  # HTTP + WebSocket + SSE
+cd .. && python grpc_service/server.py &
+streamlit run dashboard/streamlit_command_center.py
+python demo.py --yes
+```
 
 ---
 
@@ -134,7 +173,8 @@ n8n ne contient aucune logique métier : il relie le système à l'extérieur.
 | Workflow | Sens | Rôle |
 |---|---|---|
 | `pharma_meteo_entrant.json` | entrant | Chaque jour à 6h : Open-Meteo (4 gouvernorats), calcul du risque chaîne du froid, puis `POST /api/v1/external-weather/` (en-tête `X-Webhook-Secret`) |
-| `pharma_alertes_sortant.json` | sortant | Django envoie `{payload, signature HMAC-SHA256}` quand une anomalie est CRITICAL ; n8n vérifie la signature puis alerte sur Telegram (ou alerte simulée sans bot) |
+| `pharma_darja_entrant.json` | entrant | Webhook Telegram/WhatsApp (`/webhook/darja-message`) : connexion JWT pharmacien puis `POST /api/v1/darja-intent/`, réponse de l'agent renvoyée |
+| `pharma_alertes_sortant.json` | sortant | Django envoie `{payload, signature HMAC-SHA256}` pour `anomaly.critical` (pharmacien) et `receipt.anchored` (tx_hash à l'auditeur) ; n8n vérifie la signature puis alerte sur Telegram (ou alerte simulée sans bot) |
 
 Telegram (optionnel) : créer un bot avec @BotFather, remplir `TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID`
 dans `.env`, puis `docker compose up -d n8n`.
@@ -143,16 +183,32 @@ dans `.env`, puis `docker compose up -d n8n`.
 
 ## 7. Tests
 
+| Suite | Commande | Nombre |
+|---|---|---|
+| Contrat Solidity (Foundry, forge-std fourni dans `lib/`) | `forge test -vv` | 6 (dont 1 fuzz) |
+| Skills, graphe LangGraph, MCP, LLM (sans réseau ni base) | `python -m pytest tests -q` | 76 |
+| Django : REST, JWT, GraphQL N+1, temps réel, gRPC, ML, agent + base | `cd backend && python -m pytest -q` | 100 |
+
+Dans Docker :
+
 ```bash
-# Contrat Solidity (6 tests)
-docker run --rm -v "$PWD:/app" -w /app --user root --entrypoint forge ghcr.io/foundry-rs/foundry:latest test -vv
-
-# Skill ZK (8 tests)
-python -m pytest tests -v
-
-# Django (dans le conteneur)
+docker compose run --rm --entrypoint forge contracts test -vv
+docker compose exec backend python -m pytest tests -q
 docker compose exec backend sh -c "cd backend && python -m pytest -q"
 ```
+
+Rapport précision / rappel / F1 : `docs/ML_REPORT.md` (régénéré par `python backend/evaluate_ml.py`).
+
+### Modifications en direct (oral)
+
+| Demande | Où |
+|---|---|
+| Seuil 8,5 °C, durée 30 min, fenêtre Z-score, contamination | `.env` : `COLD_CHAIN_MAX_C`, `EXCURSION_MIN_MINUTES`, `ZSCORE_WINDOW`, `IFOREST_CONTAMINATION` (puis redémarrer grpc/backend) |
+| Quota maximal -> revert du contrat | `python chain/client.py` (cas 600 > 500) ou `forge test` |
+| Nombre maximal de replans | `MAX_REPLANS` dans `agent/graph.py` |
+| Modèle LLM / fournisseur | `.env` : `GROQ_MODEL`, `LLM_PROVIDER=ollama` |
+| Ajouter un champ au `.proto` | `protos/tunisovereign.proto` puis `python -m grpc_tools.protoc -I protos --python_out=grpc_service --grpc_python_out=grpc_service protos/tunisovereign.proto` |
+| Ajouter un champ à un modèle | `models.py` puis `python manage.py makemigrations && python manage.py migrate` |
 
 ---
 
@@ -163,8 +219,10 @@ docker compose exec backend sh -c "cd backend && python -m pytest -q"
 | `failed to connect to the docker API` | Démarrer Docker Desktop et attendre « Engine running ». |
 | `port is already allocated` (5432) | Mettre `POSTGRES_PORT=5433` dans `.env`, ou arrêter l'autre projet. |
 | `No matching distribution found for django>=6.0` | Python trop ancien : l'image utilise `python:3.12-slim` ; hors Docker, installer Python 3.12 ou plus récent. |
-| `Blockchain injoignable` / contrat absent | Anvil redémarré (blockchain en mémoire) : relancer l'étape 3 (build + `deploy.py`). |
-| Django utilise une ancienne adresse de contrat | Apres `deploy.py` : `docker compose --profile app up -d --force-recreate backend` (le conteneur relit `.env`). |
+| `Blockchain injoignable` / contrat absent | Anvil redémarré (blockchain en mémoire) : `docker compose restart backend` (redéploie si absent) ou `python chain/deploy.py`. |
+| `ABI introuvable` | Le contrat n'est pas compilé : `docker compose run --rm contracts` (ou `forge build`). |
+| L'agent répond « Deterministic fallback (LLM unavailable) » | Pas de clé Groq : mettre `GROQ_API_KEY` dans `.env`, ou `LLM_PROVIDER=ollama`. Le système reste fonctionnel sans LLM. |
+| Thread introuvable à l'approbation | Seuls les cas CRITICAL se mettent en pause ; vérifier le `thread_id` (`anomaly-<id>`) dans la console. |
 | n8n : `Cannot GET /` | n8n démarre encore : attendre « Editor is now accessible » dans `docker compose logs n8n`. |
 | n8n : webhook 404 | Le workflow n'est pas publié : l'ouvrir et cliquer sur **Publish**. |
 | n8n : `Conflicting Webhook Path` | Workflow importé deux fois : supprimer le doublon. |

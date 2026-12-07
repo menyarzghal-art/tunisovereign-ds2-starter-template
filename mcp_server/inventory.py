@@ -11,9 +11,15 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 T = TypeVar("T")
 
+# Mock data (MCP_DATA_SOURCE=mock): the two demo GTINs of the tests + the GTINs of seed_data,
+# so that the agent also works on the real lots when the database is not used.
 MOCK_STOCK = {
     "06191234567890": {"Tunis": 9000, "Sfax": 1200, "Jendouba": 150, "Tataouine": 80},
     "06199876543210": {"Tunis": 500, "Sfax": 400, "Jendouba": 300, "Tataouine": 250},
+    "6199010000118": {"Tunis": 5000, "Sfax": 1200},          # insuline (LOT-INS-2026A / S)
+    "6199010000286": {"Tunis": 3000, "Jendouba": 100},        # vaccin (LOT-VAC-2026B)
+    "6199010000354": {"Tunis": 2000, "Sfax": 300},            # oncologie (LOT-ONC-2026C)
+    "6199010000422": {"Tunis": 1500, "Tataouine": 60},        # diabete (LOT-DIA-2026D)
 }
 MOCK_DAILY_USE = {"Tunis": 100, "Sfax": 60, "Jendouba": 30, "Tataouine": 20}
 DEFAULT_DAILY_USE = 50  # no consumption field in the models: constant for other governorates

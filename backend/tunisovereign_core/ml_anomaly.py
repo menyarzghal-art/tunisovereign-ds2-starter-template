@@ -14,12 +14,16 @@ Five detectors are compared:
                 deviation from peer nodes)
   - combined  : threshold OR iforest
 """
+import os
+
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
 
-MAX_TEMP_C = 8.5
+# Parametres modifiables dans .env (oral : "changez le seuil 8.5 C / la fenetre Z-score")
+MAX_TEMP_C = float(os.getenv("COLD_CHAIN_MAX_C", "8.5"))
+ZSCORE_WINDOW = int(os.getenv("ZSCORE_WINDOW", "24"))
 DETECTORS = ("threshold", "zscore", "zscore_peer", "iforest", "combined")
 
 
@@ -30,7 +34,7 @@ def parse_timestamps(values) -> pd.Series:
     return pd.to_datetime(values, utc=True, format="ISO8601")
 
 
-def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd.DataFrame:
+def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = ZSCORE_WINDOW) -> pd.DataFrame:
     """Add slope_30m and zscore columns, computed per node in time order.
 
     df needs: node_code, iso_timestamp, value (TEMP rows only).
@@ -64,7 +68,7 @@ def build_features(df: pd.DataFrame, steps_30m: int = 6, window: int = 24) -> pd
     return df.drop(columns="_t")
 
 
-def detect_all(df: pd.DataFrame, contamination: float = 0.04, window: int = 24,
+def detect_all(df: pd.DataFrame, contamination: float = 0.04, window: int = ZSCORE_WINDOW,
                z_threshold: float = 3.0, steps_30m: int = 6, max_c: float = MAX_TEMP_C,
                random_state: int = 42) -> pd.DataFrame:
     """Run the four detectors. Adds pred_* columns (0/1) and iforest_score."""
@@ -107,7 +111,7 @@ def metrics(y_true, y_pred) -> dict:
 # score_samples value (negative = more abnormal). For Z-score-only events it is
 # the Z value instead; the event dict says which one in "score_source".
 # ---------------------------------------------------------------------------
-CRITICAL_MIN_MINUTES = 30
+CRITICAL_MIN_MINUTES = float(os.getenv("EXCURSION_MIN_MINUTES", "30"))
 MIN_FLAGGED_POINTS = 3   # a MEDIUM event needs a persistent run, not one isolated point
 MAX_GAP_STEPS = 3        # flagged points this close (in readings) belong to the same run
 

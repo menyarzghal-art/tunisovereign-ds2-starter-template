@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
@@ -31,9 +31,20 @@ def _w3() -> Web3:
     return w3
 
 
+def contract_address() -> str:
+    """Adresse du contrat : celle que deploy.py a ecrite dans .env (relue a chaque appel, donc
+    un redeploiement est pris en compte sans redemarrer Django), sinon la variable d'environnement."""
+    address = dotenv_values(ROOT / ".env").get("CONTRACT_ADDRESS") or os.environ.get("CONTRACT_ADDRESS")
+    if not address:
+        raise KeyError("CONTRACT_ADDRESS absent : lancez python chain/deploy.py")
+    return Web3.to_checksum_address(address)
+
+
 def _contract(w3: Web3):
+    if not ARTIFACT.exists():
+        raise FileNotFoundError(f"ABI introuvable ({ARTIFACT}) : lancez `forge build`.")
     abi = json.loads(ARTIFACT.read_text(encoding="utf-8"))["abi"]
-    return w3.eth.contract(address=Web3.to_checksum_address(os.environ["CONTRACT_ADDRESS"]), abi=abi)
+    return w3.eth.contract(address=contract_address(), abi=abi)
 
 
 def _to_bytes32(commitment: str) -> bytes:

@@ -2,7 +2,7 @@
 
 Implements TelemetryIngestService from protos/tunisovereign.proto:
   - StreamTelemetry (client-streaming): HMAC check, node lookup, storage.
-  - TriggerUrgentAudit (unary): placeholder until the agent is wired (J6).
+  - TriggerUrgentAudit (unary): runs the LangGraph agent on one node, returns status + tx_hash.
 
 Rules agreed with A (Django models owner):
   - metric_type is exactly "TEMP" or "SCAN".
@@ -139,14 +139,42 @@ class TelemetryIngestServicer(pb2_grpc.TelemetryIngestServiceServicer):
             detection_failed = True
         logger.info("stream done: accepted=%d rejected=%d anomaly=%s", accepted, rejected, anomaly)
         return pb2.IngestAck(accepted_count=accepted, anomaly_triggered=anomaly,
-                             agent_thread_id=agent_thread_id, detection_failed=detection_failed)  # agent wiring comes at J6
+                             agent_thread_id=agent_thread_id, detection_failed=detection_failed)
 
     def TriggerUrgentAudit(self, request, context):
+        """Unary RPC: run the LangGraph agent now on one node and return its status + tx_hash.
+
+        Uses the latest anomaly of the node (same payload as the automatic trigger), or a
+        cold-chain check when the node has none. A CRITICAL case returns PAUSED: an auditor
+        then approves it with POST /api/v1/agent/approve/ {"thread_id": ...}."""
+        close_old_connections()
         logger.info("urgent audit requested for %s: %s", request.node_code, request.reason)
-        return pb2.AuditResponse(status="NOT_IMPLEMENTED_YET", tx_hash="")
+        node = (PharmacyNode.objects.select_related("facility")
+                .filter(node_code=request.node_code).first())
+        if node is None:
+            context.set_code(grpc.StatusCode.NOT_FOUND)
+            context.set_details(f"unknown node {request.node_code!r}")
+            return pb2.AuditResponse(status="UNKNOWN_NODE", tx_hash="")
+        event = node.anomalies.order_by("-detected_at").first()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        if event is not None:
+            payload = agent_trigger.build_payload(event)
+        else:
+            payload = {"node_code": node.node_code, "governorate": node.facility.governorate,
+                       "anomaly_type": "THERMAL_EXCURSION", "severity": "MEDIUM", "score": 0.0}
+        payload.update(thread_id=f"audit-{node.node_code}-{stamp}", reason=request.reason)
+        try:
+            result = agent_trigger.call_agent("GRPC_URGENT_AUDIT", payload)
+        except Exception as exc:  # frontier: the agent never raises, but stay safe
+            logger.exception("urgent audit failed")
+            return pb2.AuditResponse(status=f"FAILED: {type(exc).__name__}", tx_hash="")
+        finally:
+            close_old_connections()
+        return pb2.AuditResponse(status=f"{result.get('status')} thread={result.get('thread_id')}",
+                                 tx_hash=result.get("tx_hash") or "")
 
 
-def serve(port: int = 50051):
+def serve(port: int = int(os.environ.get("GRPC_PORT", "50051"))):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     pb2_grpc.add_TelemetryIngestServiceServicer_to_server(TelemetryIngestServicer(), server)
