@@ -19,8 +19,9 @@ def no_scan(monkeypatch):
 
 def test_single_lot_event_moves_that_lot():
     out = intake({"anomaly": {**THERMAL, **LOT_A, "batches": [LOT_A]}})
-    assert out["intent"] == {"action": "REBALANCE", "gtin": LOT_A["gtin"], "from_gov": "Sfax",
-                             "qty": 400, "lot_number": "LOT-A", "batch_id": "b-a"}
+    assert out["intent"] == {"action": "REBALANCE", "mode": "ACT", "gtin": LOT_A["gtin"],
+                             "from_gov": "Sfax", "qty": 400, "lot_number": "LOT-A",
+                             "batch_id": "b-a", "lot_quantity": 400}
     assert "trace_details" not in out            # nothing was chosen: no detail needed
 
 

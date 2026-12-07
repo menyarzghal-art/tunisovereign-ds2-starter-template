@@ -1,0 +1,36 @@
+sequenceDiagram
+    autonumber
+    participant SIM as Simulateur
+    participant GRPC as Serveur gRPC
+    participant DJ as Django (ORM + signaux)
+    participant ML as IsolationForest + Z-score
+    participant AG as Agent LangGraph
+    participant MCP as Serveur FastMCP
+    participant SK as Skills (GS1, ColdChain, ZK)
+    participant AUD as Auditeur (REST)
+    participant BC as Web3.py + Contrat (Anvil)
+    participant N8N as n8n
+    participant UI as Dashboard
+
+    SIM->>GRPC: StreamTelemetry (TEMP + SCAN, HMAC)
+    GRPC->>SK: GS1BarcodeAndLotVerifierSkill (scans)
+    GRPC->>DJ: bulk_create TelemetryReading
+    GRPC->>ML: run_detection()
+    ML-->>DJ: AnomalyAndForecastEvent CRITICAL (create)
+    DJ-->>UI: post_save -> Channels (SSE / WebSocket)
+    DJ-->>N8N: webhook anomaly.critical (signe HMAC)
+    DJ->>AG: run_agent("ANOMALY", payload) (thread)
+    AG->>SK: ColdChainThermalDriftSkill (4 dernieres heures)
+    AG->>MCP: query_national_stock(gtin)
+    AG->>MCP: plan_emergency_rebalancing (ReAct LLM + Policy_Gate)
+    Note over AG: Replan si refus (max 3 tours)
+    AG-->>AG: interrupt() : etat sauve dans PostgreSQL (PostgresSaver)
+    AUD->>DJ: POST /api/v1/agent/approve/ {thread_id, approved}
+    DJ->>AG: resume_agent(thread_id)
+    AG->>SK: ZKBatchCustodyProverSkill : commitment SHA-256 sale
+    AG->>BC: anchorZKSettlement(commitment, gov, thread, units, max_units)
+    BC-->>AG: tx_hash + block
+    AG->>DJ: AgentLoopExecution + OnChainZKReceipt (+ verification on-chain)
+    DJ-->>UI: post_save -> receipt (SSE / WebSocket)
+    DJ-->>N8N: webhook receipt.anchored -> Telegram auditeur
+    UI->>DJ: GET /zk-receipts/{id}/verify/ (relit le contrat)

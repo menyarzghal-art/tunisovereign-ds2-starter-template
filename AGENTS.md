@@ -10,8 +10,8 @@ commitment on-chain.
 
 ## Entry points (agent/graph.py)
 - `run_agent(trigger_source, payload) -> dict`: never raises. Returns
-  `{thread_id, status, final_explanation, skills_trace, tx_hash, errors}`.
-  status: PAUSED, ANCHORED, NO_ACTION, ESCALATED or FAILED.
+  `{thread_id, status, intent, final_explanation, skills_trace, tx_hash, errors}`.
+  status: PAUSED, ANCHORED, ANSWERED, NO_ACTION, ESCALATED or FAILED.
   Blocking (LLM call): call it from a thread.
 - `resume_agent(thread_id, approved) -> dict`: resumes a PAUSED thread (CRITICAL anomaly).
 - Payload: thread_id, node_code, governorate, anomaly_type (THERMAL_EXCURSION or DIVERSION),
@@ -21,6 +21,8 @@ commitment on-chain.
   wins over `batches`. One run moves one lot.
 
 ## Graph
+START -> understand_command (text commands only: Darja skill) -> intake
+START -> intake (anomaly events)
 intake -> mcp_context -> ml_verify -> planner (LLM) -> policy_gate
 - policy_gate OK -> human_approval -> zk_prover -> web3_execute -> record -> END
 - policy_gate refused -> replan -> planner (max 3 loops, MAX_REPLANS) -> alert_auditor -> record
@@ -30,6 +32,9 @@ intake -> mcp_context -> ml_verify -> planner (LLM) -> policy_gate
   OK = nothing to fix, straight to record (status NO_ACTION). WARNING/CRITICAL can only raise
   the severity. ok false = "not verified": the severity is kept, never treated as OK.
 - human_approval: only CRITICAL anomalies pause (interrupt); the state is saved in PostgreSQL
+- Darja questions (VERIFY_LOT, CHECK_STOCK, unknown lot): ml_verify -> record, status ANSWERED,
+  nothing is moved. Only REBALANCE on a lot found in the database runs the full loop.
+- Diagram: `docs/agent_graph.png` (generated from build_graph())
 
 ## Rules
 - The LLM proposes, the deterministic policy_gate decides. Never trust an LLM quantity.
@@ -42,14 +47,14 @@ intake -> mcp_context -> ml_verify -> planner (LLM) -> policy_gate
   real-time alerts rely on post_save). Do not call django.setup() when Django already runs.
 - No secrets in code. Settings come from environment variables:
   GROQ_API_KEY, GROQ_MODEL, POSTGRES_*, WEB3_RPC_URL, CONTRACT_ADDRESS, AGENT_PRIVATE_KEY,
-  MCP_DATA_SOURCE (mock | db).
+  MCP_DATA_SOURCE (mock | db), LLM_PROVIDER (groq | ollama), DARJA_USE_LLM.
 
 ## Components
 - State: `agent/state.py` - LLM planner: `agent/llm.py` (ReAct over the MCP tools, Groq)
 - Adapters to the other members' code: `agent/integrations.py`
 - Persistence: `agent/recorder.py` (AgentLoopExecution then the receipt),
   `agent/checkpoint.py` (PostgresSaver)
-- MCP server: `mcp_server/tunisovereign_mcp.py` (2 resources, 2 tools), data in
+- MCP server: `mcp_server/tunisovereign_mcp.py` (2 resources, 2 tools, 1 prompt), data in
   `mcp_server/inventory.py`
 
 ## Skills

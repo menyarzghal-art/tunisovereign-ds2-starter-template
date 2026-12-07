@@ -9,9 +9,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from agent.integrations import (anchor_on_chain, check_cold_chain, make_commitment,
-                                pick_batch, verify_scan)
+                                parse_darja, pick_batch, resolve_lot, verify_scan)
 from agent.llm import react_plan
-from agent.recorder import is_no_action, save_execution, trace_as_dicts
+from agent.recorder import answer_text, is_answer, is_no_action, save_execution, trace_as_dicts
 from agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -19,6 +19,7 @@ MAX_REPLANS = 3
 DEMO_GTIN = "06191234567890"   # used only when the event carries no lot at all
 DEMO_QTY = 3000
 SEVERITY_RANK = {"WARNING": 1, "CRITICAL": 2}
+INFO_ACTIONS = ("VERIFY_LOT", "CHECK_STOCK")   # Darja commands that ask a question, move nothing
 
 
 def _rank(severity) -> int:
@@ -30,6 +31,42 @@ def _with_detail(state: AgentState, node: str, text: str) -> dict[str, str]:
     return {**(state.get("trace_details") or {}), node: text}
 
 
+def _darja_text(state: AgentState) -> str:
+    anomaly = state.get("anomaly", {})
+    return str(state.get("transcript") or anomaly.get("transcript")
+               or anomaly.get("darja_input") or "").strip()
+
+
+def understand_command(state: AgentState) -> dict:
+    """Darja / French command -> structured intent with C's DarjaIntentParserSkill.
+
+    The lot named by the pharmacist is looked up in the database (gtin, batch_id, quantity).
+    Only runs for text commands; anomaly events go straight to intake (see route_from_start)."""
+    text = _darja_text(state)
+    darja = parse_darja(text)
+    parsed = darja.get("intent") or {}
+    anomaly = dict(state.get("anomaly", {}))
+    lot = resolve_lot(parsed.get("lot_number"), parsed.get("gtin"))
+    if lot:
+        for key in ("gtin", "lot_number", "batch_id", "quantity"):
+            anomaly[key] = lot[key]
+        anomaly["lot_governorate"] = lot["governorate"]
+    elif parsed.get("gtin"):
+        anomaly["gtin"] = parsed["gtin"]
+        if parsed.get("lot_number"):
+            anomaly["lot_number"] = parsed["lot_number"]
+    if parsed.get("quantity"):
+        anomaly["qty"] = int(parsed["quantity"])
+    if parsed.get("governorate"):
+        anomaly["darja_governorate"] = parsed["governorate"]
+    anomaly["darja_action"] = parsed.get("action", "UNKNOWN")
+    detail = (f"{darja.get('source', '?')}: action {anomaly['darja_action']}, "
+              f"lot {parsed.get('lot_number') or '-'}"
+              + ("" if lot or not parsed.get("lot_number") else " (unknown lot)"))
+    return {"transcript": text, "darja": darja, "anomaly": anomaly,
+            "trace_details": _with_detail(state, "understand_command", detail)}
+
+
 def intake(state: AgentState) -> dict:
     """Read the trigger, pick the lot to move and verify the scan with A's GS1 skill (scans only)."""
     logger.info("Intake: %s", state.get("trigger_source"))
@@ -37,11 +74,27 @@ def intake(state: AgentState) -> dict:
     batch, lot_count = pick_batch(anomaly)
     batch = batch or {}
     qty = anomaly.get("qty") or batch.get("quantity") or DEMO_QTY
+    action = anomaly.get("darja_action")
+    if action is None:                       # anomaly event: always a rebalancing
+        action, mode = "REBALANCE", "ACT"
+    else:                                    # Darja command: act only on a known lot
+        mode = "ACT" if action == "REBALANCE" and batch.get("gtin") else "INFO"
+    from_gov = (anomaly.get("darja_governorate") if action == "REBALANCE" else None) \
+        or anomaly.get("lot_governorate") or anomaly.get("governorate", "Tunis")
+    # GS1 only checks a scan: an anomaly event, or a Darja "verify this lot" command
+    if anomaly.get("darja_action") is None:
+        gs1 = verify_scan(anomaly)          # skips THERMAL_EXCURSION by itself
+    elif action == "VERIFY_LOT":
+        gs1 = verify_scan({**anomaly, "scanned_governorate": anomaly.get("scanned_governorate")
+                           or anomaly.get("darja_governorate")})
+    else:
+        gs1 = {}
     update = {
-        "intent": {"action": "REBALANCE", "gtin": batch.get("gtin") or DEMO_GTIN,
-                   "from_gov": anomaly.get("governorate", "Tunis"), "qty": int(qty),
-                   "lot_number": batch.get("lot_number"), "batch_id": batch.get("batch_id")},
-        "gs1": verify_scan(anomaly),
+        "intent": {"action": action, "mode": mode, "gtin": batch.get("gtin") or DEMO_GTIN,
+                   "from_gov": from_gov, "qty": int(qty),
+                   "lot_number": batch.get("lot_number"), "batch_id": batch.get("batch_id"),
+                   "lot_quantity": batch.get("quantity")},
+        "gs1": gs1,
         "step_count": 0,
         "errors": [],
     }
@@ -188,8 +241,15 @@ def route_after_ml(state: AgentState) -> Literal["planner", "record"]:
     """Conditional edge: the cold chain is confirmed OK -> nothing to fix, skip the planning.
 
     A skill failure (ok False) or no skill at all never skips the planning."""
+    if (state.get("intent") or {}).get("mode") == "INFO":   # Darja question: answer, move nothing
+        return "record"
     cold = state.get("cold_chain") or {}
     return "record" if cold.get("ok") and cold.get("status") == "OK" else "planner"
+
+
+def route_from_start(state: AgentState) -> Literal["understand_command", "intake"]:
+    """Conditional edge: a text command is parsed by the Darja skill first."""
+    return "understand_command" if _darja_text(state) else "intake"
 
 
 def route_after_policy(state: AgentState) -> Literal["human_approval", "replan", "alert_auditor"]:
@@ -217,7 +277,8 @@ def traced(name: str, fn: Callable[[AgentState], dict]) -> Callable[[AgentState]
 
 def build_graph(checkpointer=None):
     builder = StateGraph(AgentState)
-    for name, fn in [("intake", intake), ("mcp_context", mcp_context),
+    for name, fn in [("understand_command", understand_command),
+                     ("intake", intake), ("mcp_context", mcp_context),
                      ("ml_verify", ml_verify), ("planner", planner),
                      ("policy_gate", policy_gate), ("replan", replan),
                      ("human_approval", human_approval), ("alert_auditor", alert_auditor),
@@ -225,7 +286,8 @@ def build_graph(checkpointer=None):
                      ("record", record)]:
         builder.add_node(name, traced(name, fn))
 
-    builder.add_edge(START, "intake")
+    builder.add_conditional_edges(START, route_from_start)
+    builder.add_edge("understand_command", "intake")
     builder.add_conditional_edges("intake", route_after_intake)
     builder.add_edge("mcp_context", "ml_verify")
     builder.add_conditional_edges("ml_verify", route_after_ml)
@@ -258,6 +320,8 @@ def _explain(thread_id: str, values: dict, paused: bool) -> str:
             f"from {plan.get('from_gov')} to {plan.get('to_gov')}") if plan else "the requested transfer"
     if paused:
         return head + f"CRITICAL anomaly: waiting for an auditor to approve the transfer of {move}."
+    if is_answer(values):
+        return head + answer_text(values)
     if is_no_action(values):
         cold = values["cold_chain"]
         return head + (f"No transfer needed: the cold chain check found no excursion "
@@ -278,13 +342,16 @@ def _result(thread_id: str, graph, config: dict) -> dict:
         status = "PAUSED"
     elif values.get("tx_hash"):
         status = "ANCHORED"
+    elif is_answer(values):
+        status = "ANSWERED"
     elif is_no_action(values):
         status = "NO_ACTION"
     else:
         status = "ESCALATED"
     return {
         "thread_id": thread_id,
-        "status": status,                      # PAUSED | ANCHORED | NO_ACTION | ESCALATED | FAILED
+        "status": status,          # PAUSED | ANCHORED | ANSWERED | NO_ACTION | ESCALATED | FAILED
+        "intent": values.get("intent", {}),
         "final_explanation": _explain(thread_id, values, paused),
         "skills_trace": trace_as_dicts(values.get("trace", []), values.get("trace_details")),
         "tx_hash": values.get("tx_hash"),
@@ -304,14 +371,16 @@ def run_agent(trigger_source: str, payload: dict) -> dict:
     """Official entry point (A's REST endpoint, B's detection). Never raises.
 
     Returns {thread_id, status, final_explanation, skills_trace, tx_hash, errors}.
-    status: PAUSED (CRITICAL, waiting for resume_agent), ANCHORED, NO_ACTION (the cold chain
-    check found nothing wrong), ESCALATED or FAILED. One run moves one lot."""
+    status: PAUSED (CRITICAL, waiting for resume_agent), ANCHORED, ANSWERED (Darja question such
+    as "verify lot X": answered, nothing moved), NO_ACTION (the cold chain check found nothing
+    wrong), ESCALATED or FAILED. One run moves one lot."""
     thread_id = payload.get("thread_id") or f"thread-{uuid.uuid4().hex[:8]}"
     config = {"configurable": {"thread_id": thread_id}}
     try:
         with ExitStack() as stack:
             graph = build_graph(_open_checkpointer(stack))
             graph.invoke({"thread_id": thread_id, "trigger_source": trigger_source,
+                          "transcript": str(payload.get("transcript") or payload.get("darja_input") or ""),
                           "anomaly": payload}, config=config)
             return _result(thread_id, graph, config)
     except Exception as exc:  # frontier: the callers must always get a dict

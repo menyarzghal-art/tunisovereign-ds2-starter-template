@@ -15,6 +15,7 @@ Rules agreed with A:
     by the post_save signal on A's side, not here.
 """
 import logging
+import os
 
 import pandas as pd
 
@@ -23,7 +24,7 @@ from .models import AnomalyAndForecastEvent, MedicineBatch, PharmacyNode, Teleme
 
 logger = logging.getLogger(__name__)
 
-CONTAMINATION = 0.04
+CONTAMINATION = float(os.getenv("IFOREST_CONTAMINATION", "0.04"))  # voir docs/ML_REPORT.md
 
 
 def load_temperature_frame(node_codes=None) -> pd.DataFrame:

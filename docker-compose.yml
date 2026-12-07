@@ -1,7 +1,11 @@
 # PharmaSovereign-TN (Track 2) - docker-compose
-# docker compose up -d                 -> infra : PostgreSQL, Redis, Anvil, n8n, dashboard
-# docker compose --profile app up -d   -> + backend Django, gRPC, MCP
-# docker compose --profile sim up      -> + simulateur (demo)
+#   cp .env.example .env
+#   docker compose up -d --build          -> TOUT le systeme (une seule commande)
+#   docker compose --profile sim up simulator   -> rejoue le simulateur (demo)
+#
+# Ordre de demarrage garanti par healthcheck + depends_on :
+#   db, redis, anvil (sains) -> contracts (forge build, termine) -> backend (migrate, seed,
+#   deploiement du contrat si absent, Daphne) -> grpc, mcp, dashboard, n8n
 
 x-python-app: &python-app
   build: .
@@ -15,6 +19,10 @@ x-python-app: &python-app
     DJANGO_API_URL: http://backend:8000
     API_URL: http://backend:8000
     N8N_WEBHOOK_URL: http://n8n:5678/webhook/pharma-alert
+    MCP_DATA_SOURCE: db
+    OLLAMA_BASE_URL: http://host.docker.internal:11434
+  extra_hosts:
+    - "host.docker.internal:host-gateway"   # Ollama lance sur la machine hote (LLM_PROVIDER=ollama)
   volumes:
     - .:/app
   restart: unless-stopped
@@ -57,6 +65,68 @@ services:
       timeout: 3s
       retries: 10
 
+  # Compile le contrat Solidity (out/TuniSovereignLedger.sol/...json) puis s'arrete.
+  # forge-std est fourni dans lib/ : forge test fonctionne aussi sans internet pour les libs.
+  contracts:
+    image: ghcr.io/foundry-rs/foundry:latest
+    entrypoint: ["forge", "build"]
+    working_dir: /app
+    user: root
+    volumes:
+      - .:/app
+    restart: "no"
+
+  backend:
+    <<: *python-app
+    command: >
+      sh -c "cd backend && python manage.py migrate --noinput && python manage.py seed_data &&
+             cd .. && python chain/deploy.py --if-missing && cd backend &&
+             daphne -b 0.0.0.0 -p 8000 config.asgi:application"
+    working_dir: /app
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/admin/login/', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      anvil: { condition: service_healthy }
+      contracts: { condition: service_completed_successfully }
+
+  grpc:
+    <<: *python-app
+    command: python grpc_service/server.py
+    ports:
+      - "50051:50051"
+    depends_on:
+      backend: { condition: service_healthy }
+
+  mcp:
+    <<: *python-app
+    command: python mcp_server/tunisovereign_mcp.py
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      MCP_DATA_SOURCE: db
+      MCP_TRANSPORT: sse          # serveur MCP HTTP/SSE : http://localhost:8765/sse (MCP Inspector)
+      MCP_PORT: "8765"
+    ports:
+      - "8765:8765"
+    depends_on:
+      backend: { condition: service_healthy }
+
+  dashboard:
+    <<: *python-app
+    command: streamlit run dashboard/streamlit_command_center.py --server.port 8501 --server.address 0.0.0.0
+    ports:
+      - "8501:8501"
+    depends_on:
+      backend: { condition: service_healthy }
+
   n8n:
     image: docker.n8n.io/n8nio/n8n:latest
     environment:
@@ -66,6 +136,8 @@ services:
       N8N_SECURE_COOKIE: "false"
       DJANGO_API_URL: http://backend:8000
       WEBHOOK_SHARED_SECRET: ${WEBHOOK_SHARED_SECRET:-change-me}
+      N8N_DARJA_USER: ${N8N_DARJA_USER:-pharmacist_tunis}
+      N8N_DARJA_PASSWORD: ${N8N_DARJA_PASSWORD:-Demo1234!}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
@@ -76,54 +148,13 @@ services:
       - n8n_data:/home/node/.n8n
       - ./workflows:/workflows:ro
 
-  backend:
-    <<: *python-app
-    profiles: ["app"]
-    command: >
-      sh -c "cd backend && python manage.py migrate --noinput && python manage.py seed_data &&
-             daphne -b 0.0.0.0 -p 8000 config.asgi:application"
-    working_dir: /app
-    ports:
-      - "8000:8000"
-    depends_on:
-      db: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      anvil: { condition: service_healthy }
-
-  grpc:
-    <<: *python-app
-    profiles: ["app"]
-    command: python grpc_service/server.py
-    ports:
-      - "50051:50051"
-    depends_on:
-      db: { condition: service_healthy }
-
-  mcp:
-    <<: *python-app
-    profiles: ["app"]
-    command: python mcp_server/tunisovereign_mcp.py
-    stdin_open: true
-    depends_on:
-      db: { condition: service_healthy }
-
-  dashboard:
-    <<: *python-app
-    command: streamlit run dashboard/streamlit_command_center.py --server.port 8501 --server.address 0.0.0.0
-    ports:
-      - "8501:8501"
-    depends_on:
-      db: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      anvil: { condition: service_healthy }
-
   simulator:
     <<: *python-app
     profiles: ["sim"]
     restart: "no"
-    command: python simulator/simulator.py --send --target grpc:50051 --seed 42 --anomalies
+    command: python demo.py --yes --target grpc:50051
     depends_on:
-      - grpc
+      grpc: { condition: service_started }
 
 volumes:
   pg_data:

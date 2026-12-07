@@ -48,9 +48,17 @@ def plan_emergency_rebalancing(gtin: str, from_gov: str, qty: int) -> dict:
 TOOLS = {t.name: t for t in (query_national_stock, plan_emergency_rebalancing)}
 
 
-def get_llm() -> ChatGroq:
-    """Groq model name comes from .env, so it can be changed without touching the code."""
-    return ChatGroq(model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
+def get_llm():
+    """LLM choisi dans .env, sans toucher au code :
+    LLM_PROVIDER=groq (defaut, GROQ_MODEL) ou LLM_PROVIDER=ollama (local, OLLAMA_MODEL).
+    En cas d'echec du LLM, le planner et la Skill Darja ont un repli deterministe."""
+    provider = os.environ.get("LLM_PROVIDER", "groq").strip().lower()
+    if provider == "ollama":
+        from langchain_ollama import ChatOllama
+        return ChatOllama(model=os.environ.get("OLLAMA_MODEL", "llama3.2:3b"),
+                          base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"),
+                          temperature=0)
+    return ChatGroq(model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
                     temperature=0, timeout=30, max_retries=2)
 
 

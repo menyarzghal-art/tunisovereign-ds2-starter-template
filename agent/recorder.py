@@ -27,6 +27,35 @@ def is_no_action(state: dict[str, Any]) -> bool:
     return bool(cold.get("ok") and cold.get("status") == "OK" and not state.get("plan"))
 
 
+def is_answer(state: dict[str, Any]) -> bool:
+    """True for a Darja question (verify a lot, check the stock): answered, nothing moved."""
+    return (state.get("intent") or {}).get("mode") == "INFO" and not state.get("errors")
+
+
+def answer_text(state: dict[str, Any]) -> str:
+    """Readable answer to a Darja question, built only from skill and MCP results."""
+    intent = state.get("intent") or {}
+    anomaly = state.get("anomaly") or {}
+    darja = (state.get("darja") or {}).get("intent") or {}
+    parts = [f"Command understood as {intent.get('action')}."]
+    asked_lot = darja.get("lot_number")
+    if asked_lot and not intent.get("batch_id"):
+        parts.append(f"Lot {asked_lot} is unknown in the PCT manifest.")
+    gs1 = state.get("gs1") or {}
+    if gs1:
+        verdict = "valid" if gs1.get("valid") else "REJECTED (" + ", ".join(gs1.get("reasons", [])) + ")"
+        parts.append(f"GS1 check of lot {intent.get('lot_number')}: {verdict}.")
+    stock = (state.get("stock_info") or {})
+    if stock.get("found"):
+        detail = ", ".join(f"{g} {u}" for g, u in stock.get("stock", {}).items())
+        parts.append(f"National stock of {intent.get('gtin')}: {detail} (total {stock.get('total')}).")
+    elif intent.get("batch_id"):
+        parts.append("No national stock found for this GTIN.")
+    if intent.get("action") == "UNKNOWN" and not anomaly.get("gtin"):
+        parts.append("Please name a lot (e.g. 'nheb nverifi lot LOT-INS-2026A').")
+    return " ".join(parts)
+
+
 def build_record(state: dict[str, Any]) -> dict[str, Any]:
     """Map the agent state to the fields of AgentLoopExecution (pure function, easy to test)."""
     plan = state.get("plan", {})
@@ -34,7 +63,10 @@ def build_record(state: dict[str, Any]) -> dict[str, Any]:
     tx_hash = state.get("tx_hash")
     cold = state.get("cold_chain") or {}
 
-    if is_no_action(state):
+    if is_answer(state):
+        confidence = 0.9 if (state.get("darja") or {}).get("source") == "llm" else 0.7
+        recommendation = answer_text(state)
+    elif is_no_action(state):
         confidence = 0.8   # heuristic: a deterministic skill confirmed that nothing is wrong
         recommendation = (f"No transfer needed: the cold chain is OK (max {cold.get('max_temp')} C, "
                           f"last {cold.get('last_temp')} C).")
@@ -56,7 +88,10 @@ def build_record(state: dict[str, Any]) -> dict[str, Any]:
         "thread_id": state.get("thread_id", ""),
         "trigger_source": str(state.get("trigger_source", ""))[:64],
         "darja_transcript": state.get("transcript", ""),
-        "parsed_intent_json": state.get("intent", {}),
+        "parsed_intent_json": {**state.get("intent", {}),
+                               **({"darja": state["darja"].get("intent"),
+                                   "darja_source": state["darja"].get("source")}
+                                  if state.get("darja") else {})},
         "mcp_tools_invoked": list(state.get("tools_invoked", [])),
         "skills_executed": trace_as_dicts(state.get("trace", []), state.get("trace_details")),
         "final_recommendation": recommendation,
@@ -118,4 +153,27 @@ def save_execution(state: dict[str, Any]) -> int | None:
             record_receipt(execution, **receipt_args)
         except Exception:  # the execution is saved; the receipt may exist without verification
             logger.warning("Receipt not recorded or not verified on-chain", exc_info=True)
+        record_custody_transfer(receipt_args["transfer"], state.get("plan", {}).get("to_gov", ""))
     return execution.pk
+
+
+def record_custody_transfer(transfer: dict[str, Any], to_gov: str) -> int | None:
+    """Add the anchored transfer to the lot's custody lineage (GraphQL batchLineage).
+
+    Only for a real lot of the database; the destination is a facility of to_gov (hospital
+    first). Status COMPLETED = approved and anchored on-chain. Never raises."""
+    try:
+        from tunisovereign_core.models import CustodyTransfer, MedicalFacility, MedicineBatch
+        batch = MedicineBatch.objects.select_related("current_facility").filter(
+            pk=transfer.get("batch_id")).first()
+        destination = (MedicalFacility.objects.filter(governorate=to_gov)
+                       .order_by("-facility_type", "name").first())   # HOSPITAL before DEPOT
+        if batch is None or destination is None or destination == batch.current_facility:
+            return None
+        quantity = min(int(transfer["quantity"]), batch.quantity)
+        return CustodyTransfer.objects.create(
+            batch=batch, from_facility=batch.current_facility, to_facility=destination,
+            quantity=quantity, status=CustodyTransfer.Status.COMPLETED).pk
+    except Exception:  # invalid batch_id (demo GTIN), database error...
+        logger.info("No custody transfer recorded for %s", transfer.get("batch_id"), exc_info=True)
+        return None

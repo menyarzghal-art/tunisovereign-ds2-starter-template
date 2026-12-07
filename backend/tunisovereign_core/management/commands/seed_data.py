@@ -64,8 +64,11 @@ class Command(BaseCommand):
         # --- Lots (GTIN avec clé de contrôle valide) ---
         depot = facilities["PCT Dépôt Tunis"]
         charles = facilities["Hôpital Charles Nicolle"]
+        sfax = facilities["Hôpital Hédi Chaker Sfax"]
         batches_def = [
             ("619901000011", "LOT-INS-2026A", "Sfax", 5000, depot),
+            # lot deja livre au frigo SFA-HOP-01 : c'est lui que l'agent deplace en cas d'excursion
+            ("619901000011", "LOT-INS-2026S", "Sfax", 1200, sfax),
             ("619901000028", "LOT-VAC-2026B", "Jendouba", 3000, depot),
             ("619901000035", "LOT-ONC-2026C", "Tunis", 2000, charles),
             ("619901000042", "LOT-DIA-2026D", "Tataouine", 1500, depot),

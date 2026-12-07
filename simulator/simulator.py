@@ -1,7 +1,11 @@
-"""PharmaSovereign-TN simulator v1 (Track 2).
+"""PharmaSovereign-TN simulator (Track 2).
 
-Generates signed cold-chain temperature readings (TEMP) and GS1 scans (SCAN),
-reproducible with --seed. Anomaly injection comes later (J3).
+Generates signed cold-chain temperature readings (TEMP, diurnal sine + Gaussian noise) and
+GS1 scans (SCAN) consistent with the PCT manifest, reproducible with --seed.
+--anomalies injects labeled anomalies (excursion > 8.5 C, diversion, slow drift).
+--out writes the labeled dataset (CSV) used by backend/evaluate_ml.py (P/R/F1).
+--send streams the packets over gRPC (client-streaming StreamTelemetry).
+--audit NODE calls the unary RPC TriggerUrgentAudit (runs the agent on that node).
 """
 import argparse
 import csv
@@ -168,8 +172,27 @@ def send_packets(packets, target):
           f"anomaly_triggered={ack.anomaly_triggered} agent_thread_id={ack.agent_thread_id!r} detection_failed={ack.detection_failed}")
 
 
+def trigger_audit(target, node_code, reason="manual urgent audit"):
+    """Unary RPC TriggerUrgentAudit: the server runs the agent on this node."""
+    import sys
+
+    import grpc
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    "grpc_service"))
+    import tunisovereign_pb2 as pb2
+    import tunisovereign_pb2_grpc as pb2_grpc
+
+    with grpc.insecure_channel(target) as channel:
+        stub = pb2_grpc.TelemetryIngestServiceStub(channel)
+        resp = stub.TriggerUrgentAudit(pb2.AuditRequest(node_code=node_code, reason=reason),
+                                       timeout=120)
+    print(f"audit {node_code}: status={resp.status!r} tx_hash={resp.tx_hash!r}")
+    return resp
+
+
 def main():
-    parser = argparse.ArgumentParser(description="PharmaSovereign-TN simulator v1")
+    parser = argparse.ArgumentParser(description="PharmaSovereign-TN simulator")
     parser.add_argument("--send", action="store_true", help="stream packets to the gRPC server")
     parser.add_argument("--target", default="localhost:50051", help="gRPC server address")
     parser.add_argument("--seed", type=int, default=42)
@@ -179,7 +202,13 @@ def main():
     parser.add_argument("--out", help="write packets to this CSV file")
     parser.add_argument("--anomalies", action="store_true",
                         help="inject labeled anomalies (excursion, diversion, drift)")
+    parser.add_argument("--audit", metavar="NODE_CODE",
+                        help="only call the unary RPC TriggerUrgentAudit for this node")
     args = parser.parse_args()
+
+    if args.audit:
+        trigger_audit(args.target, args.audit)
+        return
 
     secret = os.environ.get("GRPC_HMAC_SECRET", "dev-hmac-secret")
     start = datetime.fromisoformat(args.start)

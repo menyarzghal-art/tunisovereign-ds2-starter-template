@@ -28,5 +28,4 @@ broadcast/
 .vscode/
 .idea/
 *.swp
-lib/
 .pytest_cache/

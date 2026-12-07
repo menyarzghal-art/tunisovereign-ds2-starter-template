@@ -1,0 +1,135 @@
+classDiagram
+    direction TB
+    class AbstractUser {
+        <<Django>>
+        +username : str
+        +password : str
+        +email : str
+    }
+    class StakeholderUser {
+        +role : Role
+        +governorate : str
+        +wallet_address : str
+        +preferred_dialect : str
+    }
+    class Role {
+        <<TextChoices>>
+        PHARMACIST
+        REGIONAL_AUDITOR
+        NATIONAL_ADMIN
+        AGENT_SERVICE
+    }
+    class MedicalFacility {
+        +id : UUID
+        +name : str
+        +facility_type : FacilityType
+        +governorate : str
+        +track_domain : str
+        +stock_quota_limit : int
+        +contract_address : str
+        +created_at : datetime
+    }
+    class FacilityType {
+        <<TextChoices>>
+        DEPOT
+        HOSPITAL
+    }
+    class PharmacyNode {
+        +node_code : str [unique]
+        +node_type : str
+        +is_active : bool
+    }
+    class MedicineBatch {
+        +id : UUID
+        +gtin : str
+        +lot_number : str
+        +expiry_date : date
+        +assigned_governorate : str
+        +quantity : int
+        UniqueConstraint(gtin, lot_number)
+    }
+    class CustodyTransfer {
+        +quantity : int
+        +status : Status
+        +timestamp : datetime
+        Index(batch, -timestamp)
+    }
+    class TelemetryReading {
+        +timestamp : datetime
+        +metric_type : MetricType
+        +value : float
+        +scan_payload : JSON
+        +ingestion_protocol : str
+        Index(node, metric_type, -timestamp)
+    }
+    class MetricType {
+        <<TextChoices>>
+        TEMP
+        SCAN
+    }
+    class AnomalyAndForecastEvent {
+        +detected_at : datetime
+        +anomaly_type : AnomalyType
+        +severity : Severity
+        +isolation_forest_score : float
+        +forecasted_deficit_24h : float
+        Index(node, -detected_at)
+    }
+    class AnomalyType {
+        <<TextChoices>>
+        THERMAL_EXCURSION
+        DIVERSION
+        STOCKOUT_FORECAST
+    }
+    class Severity {
+        <<TextChoices>>
+        LOW
+        MEDIUM
+        CRITICAL
+    }
+    class AgentLoopExecution {
+        +thread_id : str
+        +trigger_source : str
+        +darja_transcript : text
+        +parsed_intent_json : JSON
+        +mcp_tools_invoked : JSON
+        +skills_executed : JSON
+        +final_recommendation : text
+        +confidence_score : float
+        +created_at : datetime
+    }
+    class OnChainZKReceipt {
+        +zk_commitment_hash : str [unique]
+        +salt_hex : str [hors chaine]
+        +public_inputs_json : JSON
+        +tx_hash : str [unique]
+        +block_number : int
+        +network_name : str
+        +is_verified_on_chain : bool
+        +created_at : datetime
+    }
+    class ExternalWeatherContext {
+        +governorate : str
+        +date : date
+        +temp_max_c : float
+        +excursion_risk : Risk
+        +source : str
+        +received_at : datetime
+        UniqueConstraint(governorate, date)
+    }
+    AbstractUser <|-- StakeholderUser
+    StakeholderUser ..> Role
+    MedicalFacility ..> FacilityType
+    TelemetryReading ..> MetricType
+    AnomalyAndForecastEvent ..> AnomalyType
+    AnomalyAndForecastEvent ..> Severity
+    StakeholderUser "1" --> "*" PharmacyNode : owned_nodes
+    MedicalFacility "1" --> "*" PharmacyNode : nodes
+    MedicalFacility "1" --> "*" MedicineBatch : batches (current_facility)
+    MedicalFacility "1" --> "*" CustodyTransfer : outgoing
+    MedicalFacility "1" --> "*" CustodyTransfer : incoming
+    MedicineBatch "1" --> "*" CustodyTransfer : transfers
+    PharmacyNode "1" --> "*" TelemetryReading : readings
+    PharmacyNode "1" --> "*" AnomalyAndForecastEvent : anomalies
+    MedicineBatch "0..1" --> "*" AnomalyAndForecastEvent : anomalies
+    AgentLoopExecution "1" --> "0..1" OnChainZKReceipt : zk_receipt

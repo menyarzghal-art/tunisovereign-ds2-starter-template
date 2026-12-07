@@ -1,33 +1,45 @@
+# PharmaSovereign-TN (Track 2) - Python 3.12+ (Django 6 ne s'installe pas en 3.11)
+
+# ---- Backend Django 6 + API (membre A)
 django>=6.0
 djangorestframework>=3.15.2
 djangorestframework-simplejwt>=5.3.1
+django-filter>=24.3
 django-cors-headers>=4.4.0
 strawberry-graphql>=0.243.0
 strawberry-graphql-django>=0.49.0
 channels>=4.1.0
 daphne>=4.1.2
 channels-redis>=4.2.0
+psycopg[binary,pool]>=3.3
+python-dotenv>=1.0.0
+
+# ---- gRPC + ML (membre B)
 grpcio>=1.66.0
 grpcio-tools>=1.66.0
 protobuf>=5.28.0
 scikit-learn>=1.5.2
 numpy>=1.26.4
 pandas>=2.2.3
+
+# ---- Agent IA (membre C) ; mcp reste en version 1 (FastMCP renomme en v2)
 langgraph>=0.2.35
+langgraph-checkpoint-postgres>=3.2
 langchain-core>=0.3.10
+langchain-groq>=1.2
+langchain-ollama>=0.2
 mcp[cli]>=1.1.0,<2
 pydantic>=2.9.2
+
+# ---- Blockchain (membre D)
 web3>=7.3.0
 py-solc-x>=2.0.3
-streamlit>=1.39.0
-plotly>=5.24.1
 requests>=2.32.3
-psycopg[binary,pool]>=3.3
-python-dotenv>=1.0.0
+
+# ---- Dashboard
+streamlit>=1.50
+plotly>=5.24.1
+
+# ---- Tests
 pytest>=8.0
 pytest-django>=4.9
-python-dotenv>=1.0
-pytest>=8.0
-pytest-django>=4.9
-langchain-groq>=1.2
-langgraph-checkpoint-postgres>=3.2

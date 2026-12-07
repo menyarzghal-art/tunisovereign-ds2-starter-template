@@ -3,19 +3,32 @@
   "nodes": [
     {
       "parameters": {
-        "rule": { "interval": [ { "field": "days", "triggerAtHour": 6 } ] }
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 6
+            }
+          ]
+        }
       },
       "name": "Chaque jour a 6h",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [0, 0]
+      "position": [
+        0,
+        0
+      ]
     },
     {
       "parameters": {},
       "name": "Test manuel",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
-      "position": [0, 200]
+      "position": [
+        0,
+        200
+      ]
     },
     {
       "parameters": {
@@ -25,7 +38,10 @@
       "name": "Open-Meteo (4 gouvernorats)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [260, 100]
+      "position": [
+        260,
+        100
+      ]
     },
     {
       "parameters": {
@@ -34,13 +50,25 @@
       "name": "Calcul du risque chaine du froid",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [520, 100]
+      "position": [
+        520,
+        100
+      ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "http://backend:8000/api/v1/external-weather/",
-        "sendHeaders": true, "headerParameters": { "parameters": [ { "name": "X-Webhook-Secret", "value": "change-me" } ] }, "sendBody": true,
+        "url": "={{ $env.DJANGO_API_URL }}/api/v1/external-weather/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Webhook-Secret",
+              "value": "={{ $env.WEBHOOK_SHARED_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify($json) }}",
         "options": {}
@@ -48,14 +76,59 @@
       "name": "Envoi a Django",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [780, 100]
+      "position": [
+        780,
+        100
+      ]
     }
   ],
   "connections": {
-    "Chaque jour a 6h": { "main": [ [ { "node": "Open-Meteo (4 gouvernorats)", "type": "main", "index": 0 } ] ] },
-    "Test manuel": { "main": [ [ { "node": "Open-Meteo (4 gouvernorats)", "type": "main", "index": 0 } ] ] },
-    "Open-Meteo (4 gouvernorats)": { "main": [ [ { "node": "Calcul du risque chaine du froid", "type": "main", "index": 0 } ] ] },
-    "Calcul du risque chaine du froid": { "main": [ [ { "node": "Envoi a Django", "type": "main", "index": 0 } ] ] }
+    "Chaque jour a 6h": {
+      "main": [
+        [
+          {
+            "node": "Open-Meteo (4 gouvernorats)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test manuel": {
+      "main": [
+        [
+          {
+            "node": "Open-Meteo (4 gouvernorats)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open-Meteo (4 gouvernorats)": {
+      "main": [
+        [
+          {
+            "node": "Calcul du risque chaine du froid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcul du risque chaine du froid": {
+      "main": [
+        [
+          {
+            "node": "Envoi a Django",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
-  "settings": { "timezone": "Africa/Tunis" }
+  "settings": {
+    "timezone": "Africa/Tunis"
+  }
 }
