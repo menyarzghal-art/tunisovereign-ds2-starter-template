@@ -236,8 +236,8 @@ Rapport précision / rappel / F1 : `docs/ML_REPORT.md` (régénéré par `python
 
 | Membre | Rôle | Skill |
 |---|---|---|
-| A | Backend, sécurité, interface (Django, JWT, REST, GraphQL, Channels, dashboard) | `GS1BarcodeAndLotVerifierSkill` |
-| B | Données, gRPC, ML (simulateur, IsolationForest, P/R/F1) | `ColdChainThermalDriftSkill` |
-| C | Agent IA (LangGraph, FastMCP, Groq / Ollama) | `DarjaIntentParserSkill` |
-| D | Blockchain, ZK, n8n, Docker (contrat, Web3.py, commitments, workflows, README) | `ZKBatchCustodyProverSkill` |
+| A (Nour Elhouda Nasfi) | Backend, sécurité, interface (Django, JWT, REST, GraphQL, Channels, dashboard) | `GS1BarcodeAndLotVerifierSkill` |
+| B (Dhouka Mbarki) | Données, gRPC, ML (simulateur, IsolationForest, P/R/F1) | `ColdChainThermalDriftSkill` |
+| C (Yassine Belhaj) | Agent IA (LangGraph, FastMCP, Groq / Ollama) | `DarjaIntentParserSkill` |
+| D (Menyar Zghal) | Blockchain, ZK, n8n, Docker (contrat, Web3.py, commitments, workflows, README) | `ZKBatchCustodyProverSkill` |
 
